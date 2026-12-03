@@ -78,7 +78,7 @@ class LogNoiseTests(unittest.TestCase):
         raw = "\n".join(
             [
                 "Progress (4): 238 kB | 5.0 kB",
-                "Downloaded from hsjdata: https://maven/x.jar (238 kB at 55 kB/s)",
+                "Downloaded from example: https://maven/x.jar (238 kB at 55 kB/s)",
                 "[ERROR] Could not find artifact com.x:y:jar:1.0",
             ]
         )

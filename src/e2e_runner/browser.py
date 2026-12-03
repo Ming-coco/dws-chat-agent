@@ -27,6 +27,11 @@ class RequestRecord:
     # 响应体里是否像"有数据"（JSON 数组非空或对象里有 list/records 之类的非空字段）
     likely_has_data: bool = False
     body_bytes: int = 0
+    # 业务错误码：HTTP 200 但 body 里 code 不是成功码。
+    # 这类错误状态码是 200，进不了 bad_requests，必须单独记录，
+    # 否则「数据库引擎错误 903001」这种会被当成正常页面漏掉。
+    biz_code: str = ""
+    biz_message: str = ""
 
 
 @dataclass
@@ -38,6 +43,8 @@ class PageSignal:
     console_errors: list[str] = field(default_factory=list)
     page_errors: list[str] = field(default_factory=list)
     bad_requests: list[RequestRecord] = field(default_factory=list)
+    # HTTP 200 但业务 code 失败（例如 903001 数据库引擎错误）
+    biz_errors: list[RequestRecord] = field(default_factory=list)
     requests: list[RequestRecord] = field(default_factory=list)
     # 页面结构统计
     visible_elements: int = 0
@@ -175,10 +182,18 @@ class SignalCollector:
         try:
             if response.request.resource_type in ("xhr", "fetch"):
                 record.has_body = True
+                body = b""
                 if _is_data_api(url):
                     body = response.body()
                     record.body_bytes = len(body)
                     record.likely_has_data = _looks_like_data(body)
+                # 业务错误码：HTTP 200 但 code 不是成功码。
+                # 这类错误状态码是 200，进不了 bad_requests，
+                # 必须在读 body 时解析出来，否则「数据库引擎错误 903001」会被漏掉。
+                if body:
+                    biz_code, biz_msg = _parse_biz_error(body)
+                    record.biz_code = biz_code
+                    record.biz_message = biz_msg
         except Exception:  # noqa: BLE001  资源已释放或不可读，忽略
             pass
 
@@ -190,6 +205,10 @@ class SignalCollector:
             for record in self.requests
             if record.status >= self.config.detect.http_status_min
         ]
+
+    def biz_error_requests(self) -> list[RequestRecord]:
+        """业务错误：HTTP 正常但响应体 code 表示失败。"""
+        return [record for record in self.requests if record.biz_code]
 
     def snapshot(self, url: str = "") -> PageSignal:
         """采集页面结构。导航完成、等待稳定后调用。"""
@@ -247,6 +266,7 @@ class SignalCollector:
             console_errors=list(self.console_errors),
             page_errors=list(self.page_errors),
             bad_requests=self.bad_requests(),
+            biz_errors=self.biz_error_requests(),
             requests=list(self.requests),
             visible_elements=int(stats.get("visible", 0)),
             body_text_length=int(stats.get("textLength", 0)),
@@ -322,3 +342,47 @@ def _looks_like_data(body: bytes) -> bool:
         return True
 
     return False
+
+
+# 业务成功码：不同系统叫法不同，统一放行
+_BIZ_OK = {"000000", "0000", "0", "200", "success", "SUCCESS", "true"}
+
+
+def _parse_biz_error(body: bytes) -> tuple[str, str]:
+    """从响应体解析业务错误码。
+
+    智客系接口统一返回 {"code":"000000","message":"成功","data":...}，
+    失败时 code 是 903001 / 1002 / 101000 这类。HTTP 状态仍是 200，
+    所以只看状态码会把这类失败当成正常。
+
+    返回 (code, message)；成功或无法识别时返回 ("", "")。
+    """
+    if not body:
+        return "", ""
+    try:
+        text = body[:8000].decode("utf-8", "replace").strip()
+    except Exception:  # noqa: BLE001
+        return "", ""
+    if not text.startswith("{"):
+        return "", ""
+
+    # 只认顶层 code：智客系统一信封是 {"code":...,"message":...,"data":...}。
+    # 必须排除 {"data":{"code":...}} 这类业务数据里的同名字段，
+    # 否则会把正常返回误判成失败。做法是取第一个 "code" 出现的位置，
+    # 并要求它出现在第一个 "data" 之前（顶层码天然在前）。
+    m = re.search(r'"code"\s*:\s*"?([A-Za-z0-9_-]{1,20})"?', text)
+    if not m:
+        return "", ""
+    data_pos = text.find('"data"')
+    if data_pos != -1 and m.start() > data_pos:
+        # code 出现在 data 之后，说明是业务数据里的字段，不是信封
+        return "", ""
+    code = m.group(1)
+    if code in _BIZ_OK:
+        return "", ""
+
+    msg = ""
+    mm = re.search(r'"(?:message|msg|mesg)"\s*:\s*"([^"]{0,120})"', text)
+    if mm:
+        msg = mm.group(1)
+    return code, msg

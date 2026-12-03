@@ -1,13 +1,13 @@
 """jira_issue 的 CLI 后端，由 pi 扩展 pi_jira.ts 按次拉起。
 
 输入：stdin 一行 JSON
-{"tool": "jira_issue", "args": {"issue": "CQNSHCYDN-1422", "max_comments": 10}}
+{"tool": "jira_issue", "args": {"issue": "DEMO-1422", "max_comments": 10}}
 输出：stdout 一行 JSON。始终退出码 0，错误以 {"ok": false, "error"} 返回，
 让模型读到失败原因而不是让工具调用整体挂掉。
 
 凭据只从环境变量读取，不进提示词、不进命令行参数，因此不会出现在模型上下文里：
   JIRA_PAT              必填，Jira Personal Access Token
-  JIRA_BASE_URL         可选，默认 https://issue.hsjdata.com
+  JIRA_BASE_URL         可选，默认 https://issue.example.com
   JIRA_TIMEOUT_SECONDS  可选，默认 30
 
 只做读取：不建单、不改字段、不加评论。写操作必须另行授权。
@@ -26,7 +26,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-DEFAULT_BASE_URL = "https://issue.hsjdata.com"
+DEFAULT_BASE_URL = "https://issue.example.com"
 DEFAULT_TIMEOUT = 30.0
 DEFAULT_MAX_COMMENTS = 10
 MAX_MAX_COMMENTS = 50
@@ -45,7 +45,7 @@ _IMAGE_MIME = {
     ".webp": "image/webp",
 }
 
-# Jira 在内网（issue.hsjdata.com → 10.x）。Windows 上 urllib 会读注册表里的
+# Jira 在内网（issue.example.com → 10.x）。Windows 上 urllib 会读注册表里的
 # 系统代理，而 ProxyOverride 的 `10.*` 通配 Python 不认，于是内网请求被硬
 # 塞进本地代理，表现为 TLS 握手被对端直接断开（SSL: UNEXPECTED_EOF）。
 # 这里显式禁掉代理，只直连。
@@ -567,7 +567,7 @@ def _parse_args(raw: Any) -> tuple[str, int]:
     key = extract_issue_key(raw.get("issue"))
     if not key:
         raise JiraError(
-            "没找到单号：传 CQNSHCYDN-1422 这样的单号，或 issue.hsjdata.com/browse/ 链接"
+            "没找到单号：传 DEMO-1422 这样的单号，或 issue.example.com/browse/ 链接"
         )
     raw_comments = raw.get("max_comments", DEFAULT_MAX_COMMENTS)
     try:

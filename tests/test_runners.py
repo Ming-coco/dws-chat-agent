@@ -209,6 +209,7 @@ class AgentRuntimeTests(unittest.TestCase):
             self.assertIn(
                 "read,grep,find,ls,escalate,jira_issue,"
                 "gitlab_project,gitlab_pipeline,gitlab_group,browser_run,"
+                "e2e_run,e2e_discover,e2e_list_configs,"
                 "no_reply,task_record,task_lookup",
                 pi_front.argv,
             )
@@ -222,7 +223,8 @@ class AgentRuntimeTests(unittest.TestCase):
             # tools 为空串时 escalate 仍强制挂载，服务工具随之进入列表。
             self.assertIn(
                 "escalate,jira_issue,gitlab_project,gitlab_pipeline,"
-                "gitlab_group,browser_run,no_reply,task_record,task_lookup",
+                "gitlab_group,browser_run,e2e_run,e2e_discover,e2e_list_configs,"
+                "no_reply,task_record,task_lookup",
                 pi_front.argv,
             )
             self.assertNotIn("read,grep,find,ls", pi_front.argv)
@@ -480,7 +482,9 @@ class AgentSessionProtocolTests(unittest.IsolatedAsyncioTestCase):
             await session._handle_event({"type": "agent_end", "messages": []})
 
             self.assertTrue(session.done)
-            self.assertEqual(session.error, "agent_result_missing")
+            self.assertTrue(
+                session.error.startswith("agent_result_missing"), session.error
+            )
             with self.assertRaises(ValueError):
                 session.result()
 
@@ -569,7 +573,9 @@ class AgentSessionProtocolTests(unittest.IsolatedAsyncioTestCase):
                 session.latest_progress, "先并行读取图片、检查 dws_agent 后台"
             )
             self.assertTrue(session.done)
-            self.assertEqual(session.error, "agent_result_missing")
+            self.assertTrue(
+                session.error.startswith("agent_result_missing"), session.error
+            )
             with self.assertRaises(ValueError):
                 session.result()
 
@@ -675,7 +681,9 @@ class AgentSessionProtocolTests(unittest.IsolatedAsyncioTestCase):
             # 结束时只有中间陈述、没有终稿：宁可空回复走 fallback，
             # 不能把之前的候选文本当交付发出。
             self.assertTrue(session.done)
-            self.assertEqual(session.error, "agent_result_missing")
+            self.assertTrue(
+                session.error.startswith("agent_result_missing"), session.error
+            )
             with self.assertRaises(ValueError):
                 session.result()
 
@@ -849,6 +857,7 @@ class PiDwsToolsMountTests(unittest.TestCase):
             self.assertIn(
                 "read,grep,find,ls,escalate,jira_issue,"
                 "gitlab_project,gitlab_pipeline,gitlab_group,browser_run,"
+                "e2e_run,e2e_discover,e2e_list_configs,"
                 "no_reply,task_record,task_lookup",
                 front.argv,
             )

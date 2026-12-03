@@ -91,6 +91,23 @@ def judge(signal: PageSignal, config: E2EConfig, backend_logs: str = "") -> Verd
             details=[f"{item.status} {item.method} {item.url}" for item in bad],
         )
 
+    # ---------- 3.5 接口业务失败（HTTP 200 但 code 非成功）----------
+    # 智客系接口失败时状态码仍是 200，只在 body 里给 code，
+    # 例如「数据库引擎错误 903001」「没有该接口的访问权限 1002」。
+    # 这类问题以前完全被漏检，必须单独判定。
+    biz_errors = getattr(signal, "biz_errors", None) or []
+    if biz_errors:
+        shown = biz_errors[:3]
+        return Verdict(
+            level=FAIL,
+            reason=f"接口业务失败 {len(biz_errors)} 个",
+            layer="backend",
+            details=[
+                f"code={item.biz_code} {item.biz_message[:60]} {item.url}"
+                for item in shown
+            ],
+        )
+
     # ---------- 4. 关键判断：接口有数据但页面没渲染 ----------
     data_requests = [item for item in signal.requests if item.likely_has_data]
     if data_requests and signal.has_table and signal.table_rows == 0:

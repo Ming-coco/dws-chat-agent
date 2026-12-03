@@ -184,7 +184,7 @@ class AtAllFilteringTests(unittest.TestCase):
     def test_mentioning_someone_else_is_dropped(self) -> None:
         # @ 的是别人，跟我无关。
         self.assertIsNone(self._parse("@蓬莱 你看下这个"))
-        self.assertIsNone(self._parse("@建虎-廖建虎 产业板块结果页"))
+        self.assertIsNone(self._parse("@alice-张三 产业板块结果页"))
 
     def test_broadcast_that_also_names_me_is_kept(self) -> None:
         event = self._parse("@所有人 @本人-张三 这条要你确认")

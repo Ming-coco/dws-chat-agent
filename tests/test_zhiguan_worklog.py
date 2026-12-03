@@ -687,7 +687,7 @@ class ChatSourceTests(unittest.TestCase):
             {"messages": items} for items in by_conv.values()
         ]}}
 
-    def msg(self, text, sender="行弈-吴铭威", conv="深圳租赁-技术开发群", at="10:00:00", single=False):
+    def msg(self, text, sender="示例-王五", conv="深圳租赁-技术开发群", at="10:00:00", single=False):
         return {"text": text, "content": text, "sender": sender, "conversationTitle": conv,
                 "createTime": "2026-11-11 " + at, "singleChat": single, "sendType": "user"}
 
@@ -697,14 +697,14 @@ class ChatSourceTests(unittest.TestCase):
             self.msg("检查 API_ZD_URL 生产配置并更新"),
         ])
         with patch.object(W, "_run_dws", return_value=payload):
-            got = W.chat_activity(date(2026, 11, 11), base_cfg(chat={"enabled": True, "me": ["行弈-吴铭威"]}))
+            got = W.chat_activity(date(2026, 11, 11), base_cfg(chat={"enabled": True, "me": ["示例-王五"]}))
         self.assertEqual(len(got), 1)
         self.assertIn("API_ZD_URL", got[0]["text"])
 
     def test_robot_messages_are_ignored(self):
         bot = dict(self.msg("流水线构建失败"), sendType="robot")
         with patch.object(W, "_run_dws", return_value=self.payload([bot])):
-            got = W.chat_activity(date(2026, 11, 11), base_cfg(chat={"enabled": True, "me": ["行弈-吴铭威"]}))
+            got = W.chat_activity(date(2026, 11, 11), base_cfg(chat={"enabled": True, "me": ["示例-王五"]}))
         self.assertEqual(got, [])
 
     def test_short_acknowledgements_are_dropped(self):
@@ -713,7 +713,7 @@ class ChatSourceTests(unittest.TestCase):
             self.msg("把 figure-engine 的 JDK17 升级好了"),
         ])
         with patch.object(W, "_run_dws", return_value=payload):
-            got = W.chat_activity(date(2026, 11, 11), base_cfg(chat={"enabled": True, "me": ["行弈-吴铭威"]}))
+            got = W.chat_activity(date(2026, 11, 11), base_cfg(chat={"enabled": True, "me": ["示例-王五"]}))
         self.assertEqual(len(got), 1)
         self.assertIn("JDK17", got[0]["text"])
 
@@ -727,7 +727,7 @@ class ChatSourceTests(unittest.TestCase):
     def test_media_ids_do_not_leak_into_the_summary(self):
         payload = self.payload([self.msg("[文件消息](mediaId=$iwEcAqNwbmcDAQTRBGkF) long_text_F0A79DE5.txt")])
         with patch.object(W, "_run_dws", return_value=payload):
-            got = W.chat_activity(date(2026, 11, 11), base_cfg(chat={"enabled": True, "me": ["行弈-吴铭威"]}))
+            got = W.chat_activity(date(2026, 11, 11), base_cfg(chat={"enabled": True, "me": ["示例-王五"]}))
         for m in got:
             self.assertNotIn("iwEcAq", m["text"])
             self.assertNotIn("lQLPJ", m["text"])
@@ -759,7 +759,7 @@ class ChatSourceTests(unittest.TestCase):
             run.assert_not_called()
 
     def test_group_title_maps_to_a_project(self):
-        cfg = base_cfg(chat={"enabled": True, "me": ["行弈-吴铭威"]})
+        cfg = base_cfg(chat={"enabled": True, "me": ["示例-王五"]})
         cfg["mappings"] = [dict(SHENZHEN, keywords=["客户 B", "技术开发群"])]
         with patch.object(W, "_run_dws", return_value=self.payload([
             self.msg("中登数据接口的地址要确认", conv="客户 B-技术开发群"),

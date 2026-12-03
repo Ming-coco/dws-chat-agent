@@ -18,6 +18,7 @@ from pathlib import Path
 from unittest import mock
 
 from dws_dm_agent.runners import jira_tools
+from dws_dm_agent.prompts import expand_includes
 from dws_dm_agent.runners import pi as pi_module
 
 
@@ -66,21 +67,21 @@ class IssueKeyTests(unittest.TestCase):
                 self.assertIn(field, jira_tools._FIELDS)
 
     def test_plain_key(self) -> None:
-        self.assertEqual(jira_tools.extract_issue_key("CQNSHCYDN-1422"), "CQNSHCYDN-1422")
+        self.assertEqual(jira_tools.extract_issue_key("DEMO-1422"), "DEMO-1422")
 
     def test_browse_link_with_query(self) -> None:
         # 李四当天发的就是这种带 ?filter=-2 的链接。
         self.assertEqual(
             jira_tools.extract_issue_key(
-                "https://issue.hsjdata.com/browse/CQNSHCYDN-1422?filter=-2"
+                "https://issue.example.com/browse/DEMO-1422?filter=-2"
             ),
-            "CQNSHCYDN-1422",
+            "DEMO-1422",
         )
 
     def test_key_inside_sentence(self) -> None:
         self.assertEqual(
-            jira_tools.extract_issue_key("这个 CQNSHCYDN-1447 你看下什么时候上线"),
-            "CQNSHCYDN-1447",
+            jira_tools.extract_issue_key("这个 DEMO-1447 你看下什么时候上线"),
+            "DEMO-1447",
         )
 
     def test_project_key_may_contain_digits_and_underscores(self) -> None:
@@ -106,11 +107,11 @@ class RenderTests(unittest.TestCase):
             "description": None,
         }
         base.update(fields)
-        return {"key": "CQNSHCYDN-1447", "fields": base}
+        return {"key": "DEMO-1447", "fields": base}
 
     def test_basic_fields_are_readable(self) -> None:
         text = jira_tools.render_issue(self._issue(), 10)
-        self.assertIn("CQNSHCYDN-1447", text)
+        self.assertIn("DEMO-1447", text)
         self.assertIn("行政区划字典表更新", text)
         self.assertIn("已上线", text)
         self.assertIn("叶王五", text)
@@ -172,20 +173,20 @@ class RenderTests(unittest.TestCase):
     def test_subtasks_and_links_are_listed(self) -> None:
         issue = self._issue(
             subtasks=[
-                {"key": "CQNSHCYDN-1448", "fields": {"summary": "补字典", "status": {"name": "进行中"}}}
+                {"key": "DEMO-1448", "fields": {"summary": "补字典", "status": {"name": "进行中"}}}
             ],
             issuelinks=[
                 {
                     "type": {"outward": "blocks"},
-                    "outwardIssue": {"key": "CQNSHCYDN-1500", "fields": {"summary": "下游任务"}},
+                    "outwardIssue": {"key": "DEMO-1500", "fields": {"summary": "下游任务"}},
                 }
             ],
         )
         text = jira_tools.render_issue(issue, 10)
-        self.assertIn("CQNSHCYDN-1448", text)
+        self.assertIn("DEMO-1448", text)
         self.assertIn("补字典", text)
         self.assertIn("blocks", text)
-        self.assertIn("CQNSHCYDN-1500", text)
+        self.assertIn("DEMO-1500", text)
 
     def test_long_description_is_truncated(self) -> None:
         text = jira_tools.render_issue(self._issue(description="啊" * 9000), 10)
@@ -201,7 +202,7 @@ class HandleTests(unittest.TestCase):
     def test_missing_token_is_reported_with_actionable_text(self) -> None:
         with mock.patch.dict("os.environ", {}, clear=True):
             result = jira_tools.handle(
-                {"tool": "jira_issue", "args": {"issue": "CQNSHCYDN-1422"}}
+                {"tool": "jira_issue", "args": {"issue": "DEMO-1422"}}
             )
         self.assertFalse(result["ok"])
         # 报错要说清楚缺什么，否则模型只会说「读不了」。
@@ -307,15 +308,41 @@ class PiWiringTests(unittest.TestCase):
         self.assertNotIn("--no-tools", argv)
 
 
+def _all_prompt_text(root: Path) -> str:
+    """把常驻提示词和按需加载的 skill 拼起来。
+
+    规则拆成 skill 之后，断言「某句话在提示词里」时要连 skill 一起看，
+    否则规则明明还在、只是搬了地方，测试却红。
+    """
+    parts: list[str] = []
+    # 不含 supplement.md：它的变量集和阶段提示词不同，混进来会让变量校验误报
+    for name in ("front.md", "worker.md"):
+        path = root / "prompts" / name
+        if path.is_file():
+            try:
+                parts.append(path.read_text(encoding="utf-8"))
+            except OSError:
+                pass
+    skills = root / "prompts" / "skills"
+    if skills.is_dir():
+        for skill in sorted(skills.rglob("SKILL.md")):
+            try:
+                parts.append(skill.read_text(encoding="utf-8"))
+            except OSError:
+                pass
+    return "\n".join(parts)
+
+
 class PromptGuardTests(unittest.TestCase):
     """状态字段不得被当成部署证据。"""
 
     PROMPTS = ("prompts/front.md", "prompts/worker.md")
 
     def _text(self, relative: str) -> str:
-        return (Path(__file__).resolve().parents[1] / relative).read_text(
-            encoding="utf-8"
-        )
+        # 规则按任务拆成 skill 之后，有一半内容不在 prompts/*.md 里，
+        # 断言要连 skill 一起看，否则规则还在、只是搬了地方，测试却红。
+        root = Path(__file__).resolve().parents[1]
+        return expand_includes((root / relative).read_text(encoding="utf-8"), (root / relative).parent) + "\n" + _all_prompt_text(root)
 
     def test_prompts_state_that_status_is_only_a_workflow_field(self) -> None:
         for relative in self.PROMPTS:
@@ -356,9 +383,10 @@ class UncertaintyGuardTests(unittest.TestCase):
     PROMPTS = ("prompts/front.md", "prompts/worker.md")
 
     def _text(self, relative: str) -> str:
-        return (Path(__file__).resolve().parents[1] / relative).read_text(
-            encoding="utf-8"
-        )
+        # 规则按任务拆成 skill 之后，有一半内容不在 prompts/*.md 里，
+        # 断言要连 skill 一起看，否则规则还在、只是搬了地方，测试却红。
+        root = Path(__file__).resolve().parents[1]
+        return expand_includes((root / relative).read_text(encoding="utf-8"), (root / relative).parent) + "\n" + _all_prompt_text(root)
 
     def test_prompts_require_flagging_undecidable_points(self) -> None:
         for relative in self.PROMPTS:
