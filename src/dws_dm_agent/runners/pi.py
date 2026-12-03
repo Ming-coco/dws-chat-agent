@@ -7,9 +7,16 @@ from typing import Any
 # 本服务自有工具：no_reply 控制结果 + 事项记忆读写，front/worker 都挂载。
 _DWS_TOOL_NAMES = ("no_reply", "task_record", "task_lookup")
 
+# 规则按任务拆成 skill，模型判断任务匹配时再读全文，不必全部常驻提示词。
+# 用显式 --skill 指定目录，并关掉自动发现：pi 默认会扫用户目录，
+# 那会把别的工具集（比如编辑器里的 skill）一并带进钉钉对话。
+_SKILLS_DIR = Path(__file__).resolve().parents[3] / "prompts" / "skills"
+
 
 def command(profile: Any, mount_escalate: bool = False, *, model_override: str | None = None) -> list[str]:
     result = [*profile.command, "--mode", "rpc", "--no-session"]
+    if _SKILLS_DIR.is_dir():
+        result.extend(["--no-skills", "--skill", str(_SKILLS_DIR)])
     model = model_override or profile.model
     if model:
         result.extend(["--model", model])

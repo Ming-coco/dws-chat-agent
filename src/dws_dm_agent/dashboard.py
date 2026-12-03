@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 from .prompts import (
     STAGE_PROMPT_VARIABLES,
     SUPPLEMENT_PROMPT_VARIABLES,
+    expand_includes,
     validate_template_variables,
 )
 from .runners.runtime import AgentRuntime, SUPPORTED_PROTOCOLS
@@ -37,6 +38,26 @@ class ConfigConflictError(RuntimeError):
 
 
 _PROFILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
+# 和 prompts.expand_includes 用同一个语法；这里只用来列出子文件供设置页编辑。
+_INCLUDE_PATTERN = re.compile(r"\{\{include:([^}]+)\}\}")
+
+
+def _skill_description(text: str) -> str:
+    """取 SKILL.md 头部 front matter 里的 description。
+
+    pi 靠这段文字判断该不该读这个 skill，设置页也拿它当摘要。
+    """
+    lines = (text or "").splitlines()
+    if not lines or lines[0].strip() != "---":
+        return ""
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        if line.startswith("description:"):
+            return line.split(":", 1)[1].strip()
+    return ""
+
+
 _DEFAULT_PROTOCOLS = {
     "codex": "codex-app-server",
     "claude": "claude-stream-json",
@@ -143,15 +164,61 @@ class AgentConfigStore:
         )
         prompts: dict[str, str] = {}
         locked_prompts: list[str] = []
+        # include 进去的子文件单独返回：主文件里只有 {{include:...}} 指令，
+        # 直接展示出来是一堆占位符，看不到实际规则；但也不能把子文件内容
+        # 展开进主文件，否则保存一次就把拆分结构写死了。
+        prompt_includes: dict[str, list[dict[str, str]]] = {}
         for text_path in sorted(self._prompt_kinds(workflows)):
             path = self._editable_prompt_path(text_path)
             if path is None:
                 locked_prompts.append(text_path)
                 continue
             try:
-                prompts[text_path] = path.read_text(encoding="utf-8")
+                content = path.read_text(encoding="utf-8")
             except OSError:
-                prompts[text_path] = ""
+                content = ""
+            prompts[text_path] = content
+            children: list[dict[str, str]] = []
+            for relative in _INCLUDE_PATTERN.findall(content):
+                child = (path.parent / relative.strip()).resolve()
+                try:
+                    child.relative_to(self.config_dir)
+                except ValueError:
+                    # 指到配置目录外的 include 不展示也不允许编辑
+                    continue
+                if not child.is_file():
+                    children.append({"path": relative.strip(), "content": "", "missing": "1"})
+                    continue
+                try:
+                    children.append(
+                        {"path": relative.strip(), "content": child.read_text(encoding="utf-8")}
+                    )
+                except OSError:
+                    children.append({"path": relative.strip(), "content": ""})
+            if children:
+                prompt_includes[text_path] = children
+
+        # 按需加载的 skill：pi 只把名字和描述列进提示词，正文在被匹配时才读。
+        # 这里把它们一并回给设置页，否则页面上看不到这部分规则。
+        prompt_skills: list[dict[str, str]] = []
+        skills_root = self.config_dir / "prompts" / "skills"
+        if skills_root.is_dir():
+            for entry in sorted(skills_root.iterdir()):
+                skill_file = entry / "SKILL.md"
+                if not entry.is_dir() or not skill_file.is_file():
+                    continue
+                try:
+                    text = skill_file.read_text(encoding="utf-8")
+                except OSError:
+                    continue
+                prompt_skills.append(
+                    {
+                        "name": entry.name,
+                        "path": f"prompts/skills/{entry.name}/SKILL.md",
+                        "description": _skill_description(text),
+                        "content": text,
+                    }
+                )
         return {
             "revision": self._revision(raw_bytes, workflows),
             "supportedProtocols": list(SUPPORTED_PROTOCOLS),
@@ -165,6 +232,8 @@ class AgentConfigStore:
             "contacts": contacts,
             "groups": self._merge_groups(raw.get("groups"), allow_empty=True),
             "prompts": prompts,
+            "promptIncludes": prompt_includes,
+            "promptSkills": prompt_skills,
             "lockedPrompts": locked_prompts,
         }
 
@@ -205,13 +274,26 @@ class AgentConfigStore:
             # 单聊和群聊可以只留一类，但不能两类都空 —— 那样服务没有任何监听目标。
             if not candidate["contacts"] and not candidate["groups"]:
                 raise ValueError("至少保留一个单聊联系人或一个群聊")
+            # 子文件先落盘：主文件的 include 是展开读盘的，
+            # 顺序反了会拿旧内容去校验，改完立刻报变量错误。
+            include_updates = self._validated_include_updates(
+                candidate["workflows"], payload.get("promptIncludes", {}), payload.get("prompts", {})
+            )
             prompt_updates = self._validated_prompt_updates(
                 candidate["workflows"], payload.get("prompts", {})
             )
+            skill_updates = self._validated_skill_updates(payload.get("promptSkills", []))
             self._validate_candidate(candidate)
 
-            originals = {path: path.read_bytes() for path in prompt_updates}
+            originals = {
+                path: (path.read_bytes() if path.exists() else None)
+                for path in {**include_updates, **prompt_updates, **skill_updates}
+            }
             try:
+                for path, content in include_updates.items():
+                    self._atomic_write(path, content.encode("utf-8"))
+                for path, content in skill_updates.items():
+                    self._atomic_write(path, content.encode("utf-8"))
                 for path, content in prompt_updates.items():
                     self._atomic_write(path, content.encode("utf-8"))
                 serialized = (
@@ -223,7 +305,10 @@ class AgentConfigStore:
             except Exception:
                 self._atomic_write(self.config_path, current_bytes)
                 for path, content in originals.items():
-                    self._atomic_write(path, content)
+                    if content is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        self._atomic_write(path, content)
                 raise
             return self.snapshot()
 
@@ -552,6 +637,107 @@ class AgentConfigStore:
         result["presets"] = presets
         return result
 
+    def _validated_include_updates(
+        self,
+        workflows: Mapping[str, Any],
+        submitted: Any,
+        prompts_submitted: Any,
+    ) -> dict[Path, str]:
+        """校验被 include 的子规则文件。
+
+        只允许改「主模板里确实 include 了」的那些路径，避免借这个入口
+        写到配置目录里的任意文件。
+        """
+        if not submitted:
+            return {}
+        if not isinstance(submitted, Mapping):
+            raise ValueError("promptIncludes must be an object")
+        kinds = self._prompt_kinds(workflows)
+        updates: dict[Path, str] = {}
+
+        for text_path, entries in submitted.items():
+            text_path = str(text_path)
+            if text_path not in kinds:
+                raise ValueError(f"prompt is not referenced by a workflow: {text_path}")
+            owner = self._editable_prompt_path(text_path)
+            if owner is None:
+                continue
+            # 主文件用提交上来的新内容算允许范围（用户可能刚加了 include）；
+            # 没提交主文件就直接读盘。
+            if isinstance(prompts_submitted, Mapping) and text_path in prompts_submitted:
+                owner_text = str(prompts_submitted[text_path])
+            else:
+                try:
+                    owner_text = owner.read_text(encoding="utf-8")
+                except OSError:
+                    owner_text = ""
+            allowed = {item.strip() for item in _INCLUDE_PATTERN.findall(owner_text)}
+            if not isinstance(entries, list):
+                raise ValueError(f"promptIncludes entry must be a list: {text_path}")
+
+            for entry in entries:
+                if not isinstance(entry, Mapping):
+                    continue
+                relative = str(entry.get("path") or "").strip()
+                content = entry.get("content")
+                if relative not in allowed:
+                    raise ValueError(
+                        f"{relative} 不在 {text_path} 的 include 列表里，拒绝写入"
+                    )
+                if not isinstance(content, str) or len(content) > 250_000:
+                    raise ValueError(f"prompt must be text under 250000 characters: {relative}")
+                if "\x00" in content:
+                    raise ValueError(f"prompt contains an invalid null byte: {relative}")
+                target = (owner.parent / relative).resolve()
+                try:
+                    target.relative_to(self.config_dir)
+                except ValueError:
+                    raise ValueError(f"include 指向配置目录外，不可编辑：{relative}") from None
+                updates[target] = content
+        return updates
+
+    def _validated_skill_updates(self, submitted: Any) -> dict[Path, str]:
+        """校验按需加载的 SKILL.md 改动。
+
+        只接受 prompts/skills/<名字>/SKILL.md 这个形状的路径，
+        避免借这个入口写到配置目录里的任意文件。
+        """
+        if not submitted:
+            return {}
+        if not isinstance(submitted, list):
+            raise ValueError("promptSkills must be an array")
+
+        skills_root = (self.config_dir / "prompts" / "skills").resolve()
+        updates: dict[Path, str] = {}
+        for entry in submitted:
+            if not isinstance(entry, Mapping):
+                continue
+            content = entry.get("content")
+            if not isinstance(content, str):
+                continue
+            relative = str(entry.get("path") or "").strip()
+            if not relative.startswith("prompts/skills/"):
+                raise ValueError(f"skill 路径不合法：{relative}")
+            target = (self.config_dir / relative).resolve()
+            try:
+                target.relative_to(skills_root)
+            except ValueError:
+                raise ValueError(f"skill 路径越界：{relative}") from None
+            if target.name != "SKILL.md":
+                raise ValueError(f"skill 只允许编辑 SKILL.md：{relative}")
+            if len(content) > 250_000:
+                raise ValueError(f"skill 内容过长：{relative}")
+            if "\x00" in content:
+                raise ValueError(f"skill 含非法空字节：{relative}")
+            # 没改就不写，省得每次保存都碰一遍文件
+            try:
+                if target.is_file() and target.read_text(encoding="utf-8") == content:
+                    continue
+            except OSError:
+                pass
+            updates[target] = content
+        return updates
+
     def _validated_prompt_updates(
         self, workflows: Mapping[str, Any], submitted: Any
     ) -> dict[Path, str]:
@@ -572,8 +758,15 @@ class AgentConfigStore:
             if "\x00" in raw_content:
                 raise ValueError(f"prompt contains an invalid null byte: {text_path}")
             for kind in kinds[text_path]:
+                # 先把 include 展开再校验：规则拆到 rules/ 之后，
+                # 主模板里只有 include 指令，变量都在被引入的文件里。
+                # 展开失败（缺文件）也算校验失败，理由和渲染时一致。
+                try:
+                    expanded = expand_includes(raw_content, path.parent)
+                except (OSError, ValueError) as error:
+                    raise ValueError(f"prompt include failed: {text_path}: {error}") from error
                 validate_template_variables(
-                    raw_content,
+                    expanded,
                     SUPPLEMENT_PROMPT_VARIABLES
                     if kind == "supplement"
                     else STAGE_PROMPT_VARIABLES,

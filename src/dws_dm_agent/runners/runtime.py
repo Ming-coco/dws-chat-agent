@@ -18,6 +18,7 @@ from ..core import MAX_IMAGES, MAX_IMAGE_BYTES, sanitize_text
 from ..prompts import (
     STAGE_PROMPT_VARIABLES,
     SUPPLEMENT_PROMPT_VARIABLES,
+    expand_includes,
     render_prompt as _render_text,
     validate_template_variables,
 )
@@ -540,10 +541,37 @@ class AgentSession:
             self.process.stdin.write((payload + "\n").encode("utf-8"))
             await self.process.stdin.drain()
 
+    async def _abandon_stream(self, reason: str) -> None:
+        """事件流不可用时收尾：记失败并终止子进程。
+
+        只 return 不杀进程的话，对端还在往管道里写、这边已经不再读了，
+        两边互相等就是死锁——`wait()` 永远等到超时。
+        """
+        self._fail(reason)
+        process = self.process
+        if process is not None and process.returncode is None:
+            await _terminate_process_tree(process)
+
     async def _read_stdout(self) -> None:
         assert self.process and self.process.stdout
         try:
-            while line := await self.process.stdout.readline():
+            while True:
+                try:
+                    line = await self.process.stdout.readline()
+                except ValueError as error:
+                    # 单行超过 StreamReader 的 limit 时 asyncio 抛 ValueError。
+                    # 不显式接住的话，异常在 readline 内部转一圈，子进程继续
+                    # 往管道里写、这边不再读，双方互等就是死锁（实测一次
+                    # 42MB 无换行的行能把整轮处理挂住好几分钟）。
+                    await self._abandon_stream(f"event_stream_error: {error}")
+                    return
+                if not line:
+                    break
+                if len(line) > _EVENT_STREAM_LIMIT:
+                    await self._abandon_stream(
+                        f"event_stream_error: line exceeds {_EVENT_STREAM_LIMIT} bytes"
+                    )
+                    return
                 self.prepared.events_path.parent.mkdir(parents=True, exist_ok=True)
                 with self.prepared.events_path.open("ab") as stream:
                     stream.write(line)
@@ -1110,7 +1138,10 @@ class AgentRuntime:
         )
 
     def render(self, stage_name: str, variables: Mapping[str, Any]) -> str:
-        template = self._stage(stage_name).prompt_path.read_text(encoding="utf-8")
+        prompt_path = self._stage(stage_name).prompt_path
+        template = expand_includes(
+            prompt_path.read_text(encoding="utf-8"), prompt_path.parent
+        )
         return _render_text(template, variables)
 
     def render_supplement(self, variables: Mapping[str, Any]) -> str:

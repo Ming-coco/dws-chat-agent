@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import logging
 import re
+from pathlib import Path
 from typing import Any, Mapping
 
 
 _PLACEHOLDER = re.compile(r"\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}")
+# include 单独匹配，避免和变量占位符混在一起：
+# {{include:rules/code-change.md}} 里的冒号和路径不是合法变量名。
+_INCLUDE = re.compile(r"\{\{include:([^}]+)\}\}")
 
 STAGE_PROMPT_VARIABLES = frozenset(
     {
@@ -45,6 +49,31 @@ SOFT_MISSING_VARIABLES = frozenset(
         "active_tasks_json",
     }
 )
+
+
+def expand_includes(template: str, base_dir: Path, *, _depth: int = 0) -> str:
+    """把 {{include:相对路径}} 展开成文件内容。
+
+    规则按主题拆成多个文件，主模板只保留骨架和拼装顺序。
+    缺文件时直接抛错而不是渲染成空串：少一条规则和少一个占位符不一样，
+    前者会让模型带着不完整的约束开始工作，出问题还看不出原因。
+    """
+    if _depth > 3:
+        raise ValueError("prompt include nested too deeply")
+
+    def replace(match: re.Match[str]) -> str:
+        relative = match.group(1).strip()
+        path = (base_dir / relative).resolve()
+        # 只允许读 base_dir 下面的文件，防止写错路径把系统文件塞进提示词
+        if base_dir.resolve() not in path.parents:
+            raise ValueError(f"prompt include escapes base dir: {relative}")
+        if not path.is_file():
+            raise FileNotFoundError(f"prompt include not found: {relative}")
+        return expand_includes(
+            path.read_text(encoding="utf-8"), path.parent, _depth=_depth + 1
+        ).strip()
+
+    return _INCLUDE.sub(replace, template)
 
 
 def render_prompt(template: str, variables: Mapping[str, Any]) -> str:

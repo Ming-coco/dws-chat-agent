@@ -560,6 +560,24 @@
     .password-eye:active { background: var(--accent-soft); }
     .password-eye:focus-visible { outline: 2px solid var(--accent-border); outline-offset: 1px; }
     .password-eye svg { pointer-events: none; }
+
+    /* 被 include 的规则文件：折叠面板 */
+    textarea.prompt-skeleton { min-height: 120px; }
+    details.prompt-include {
+      margin-top: 10px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--panel-2);
+    }
+    details.prompt-include > summary {
+      padding: 9px 12px;
+      cursor: pointer;
+      color: var(--muted);
+      font-size: 13px;
+      user-select: none;
+    }
+    details.prompt-include[open] > summary { border-bottom: 1px solid var(--line); }
+    details.prompt-include > textarea { margin: 0; border: 0; border-radius: 0 0 8px 8px; }
 </style>
   <script src="/theme.js"></script>
 </head>
@@ -1530,6 +1548,42 @@
         );
         senders.placeholder = "留空＝群内任何人 @ 都回；填了就只认这些人";
 
+        // 触发方式：这两种群的行为不同，之前只能在 config.json 里手改。
+        const mentionHint = node(
+          "p",
+          "config-note",
+          group.self_mention
+            ? "只在你本人在群里 @ 自己时响应；别人 @ 你不回。"
+            : "群内任何人 @ 你都会响应。"
+        );
+        const mentionToggle = checkboxControl(
+          group.self_mention === true,
+          "只响应本人 @ 自己的消息",
+          value => {
+            group.self_mention = value;
+            mentionHint.textContent = value
+              ? "只在你本人在群里 @ 自己时响应；别人 @ 你不回。"
+              : "群内任何人 @ 你都会响应。";
+          }
+        );
+        const consoleHint = node(
+          "p",
+          "config-note",
+          group.console
+            ? "按控制台处理：轮询本群消息当指令，回复不客套、不静默。"
+            : "按普通群处理：被 @ 时才响应。"
+        );
+        const consoleToggle = checkboxControl(
+          group.console === true,
+          "作为控制台群（轮询消息当指令）",
+          value => {
+            group.console = value;
+            consoleHint.textContent = value
+              ? "按控制台处理：轮询本群消息当指令，回复不客套、不静默。"
+              : "按普通群处理：被 @ 时才响应。";
+          }
+        );
+
         // 角标常驻 DOM、只切显隐：切开关时不必整块重绘。
         const mutedBadge = node("span", "reply-off-badge", "已静音 · 只记录不回复");
         mutedBadge.hidden = !muted;
@@ -1538,6 +1592,10 @@
           field("显示名称", textControl(group.display_name, value => { group.display_name = value; })),
           field("别名", textControl(group.alias, value => { group.alias = value; })),
           field("允许触发的人", senders, true),
+          mentionToggle,
+          mentionHint,
+          consoleToggle,
+          consoleHint,
           mutedBadge,
           // 群的开/关：与单聊同一个语义，关掉之后整群静默。
           checkboxControl(group.reply_enabled !== false, "启用自动回复（关闭后只记录不回复）", value => {
@@ -1779,14 +1837,96 @@
       Object.entries(agentConfig.prompts || {}).forEach(([path, content]) => {
         const card = node("section", "config-card wide");
         card.append(node("h2", "", path));
+        const children = (agentConfig.promptIncludes || {})[path] || [];
+        if (children.length) {
+          // 主文件只剩 include 指令，真正的规则在子文件里。
+          // 主文件保持可编辑（include 顺序由它决定），子文件逐个展开成编辑器。
+          card.append(
+            node(
+              "p",
+              "config-note",
+              `这个文件引用了 ${children.length} 个规则文件，下面逐个列出，改动会写回各自的小文件。`
+            )
+          );
+        }
         const area = textControl(content, value => { agentConfig.prompts[path] = value; }, true);
         area.classList.add("prompt-editor");
+        if (children.length) {
+          // 主文件骨架不长，给个矮一点的编辑区，把空间留给规则内容
+          area.classList.add("prompt-skeleton");
+        }
         card.append(area);
+        children.forEach(child => {
+          const detail = document.createElement("details");
+          detail.className = "prompt-include";
+          const summary = document.createElement("summary");
+          const size = (child.content || "").length;
+          summary.textContent = `${child.path}${child.missing ? "（文件不存在）" : ` · ${size} 字符`}`;
+          detail.append(summary);
+          const childArea = textControl(
+            child.content || "",
+            value => { child.content = value; },
+            true
+          );
+          childArea.classList.add("prompt-editor");
+          detail.append(childArea);
+          detail.addEventListener("toggle", () => {
+            if (detail.open) childArea.focus();
+          });
+          card.append(detail);
+        });
         editor.append(card);
       });
       (agentConfig.lockedPrompts || []).forEach(path => {
         editor.append(node("div", "config-card wide", `提示词位于配置目录外，控制台只读：${path}`));
       });
+
+      renderPromptSkills(editor);
+    }
+
+    /**
+     * 按需加载的规则：pi 只把名字和描述放进提示词，任务匹配时模型才读全文。
+     * 这些文件不进常驻提示词，所以单独一块列出来，免得页面上看不到。
+     */
+    function renderPromptSkills(editor) {
+      const skills = agentConfig.promptSkills || [];
+      if (!skills.length) return;
+
+      const card = node("section", "config-card wide");
+      card.append(node("h2", "", `按需加载的规则 · ${skills.length}`));
+      card.append(
+        node(
+          "p",
+          "config-note",
+          "这些规则不进常驻提示词，模型判断任务匹配时才读取对应文件。展开可以查看和编辑。"
+        )
+      );
+
+      skills.forEach(skill => {
+        const detail = document.createElement("details");
+        detail.className = "prompt-include";
+
+        const summary = document.createElement("summary");
+        summary.textContent = `${skill.name} · ${(skill.content || "").length} 字符`;
+        detail.append(summary);
+
+        if (skill.description) {
+          const hint = node("p", "config-note", skill.description);
+          hint.style.margin = "0 12px 6px";
+          detail.append(hint);
+        }
+
+        const area = textControl(
+          skill.content || "",
+          value => { skill.content = value; },
+          true
+        );
+        area.classList.add("prompt-editor");
+        detail.append(area);
+        card.append(detail);
+      });
+
+      editor.append(card);
     }
 
     async function loadConfig(force = false) {
