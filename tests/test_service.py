@@ -29,6 +29,7 @@ from dws_dm_agent.core import (
 )
 from dws_dm_agent.prompts import (
     STAGE_PROMPT_VARIABLES,
+    expand_includes,
     validate_template_variables,
 )
 from dws_dm_agent.runners import task_tools
@@ -50,6 +51,31 @@ CONTACT = Contact("teammate", "Teammate", "u-1", "open-contact")
 SELF_OPEN_ID = "open-self"
 SELF_NAMES = ("本人-张三", "张三", "张三")
 CONVERSATION_ID = "cid-self=="
+
+
+def _all_prompt_text(root: Path) -> str:
+    """把常驻提示词和按需加载的 skill 拼起来。
+
+    规则拆成 skill 之后，断言「某句话在提示词里」时要连 skill 一起看，
+    否则规则明明还在、只是搬了地方，测试却红。
+    """
+    parts: list[str] = []
+    # 不含 supplement.md：它的变量集和阶段提示词不同，混进来会让变量校验误报
+    for name in ("front.md", "worker.md"):
+        path = root / "prompts" / name
+        if path.is_file():
+            try:
+                parts.append(path.read_text(encoding="utf-8"))
+            except OSError:
+                pass
+    skills = root / "prompts" / "skills"
+    if skills.is_dir():
+        for skill in sorted(skills.rglob("SKILL.md")):
+            try:
+                parts.append(skill.read_text(encoding="utf-8"))
+            except OSError:
+                pass
+    return "\n".join(parts)
 
 
 class SettingsTests(unittest.TestCase):
@@ -985,7 +1011,11 @@ class PlainAgentFlowTests(unittest.TestCase):
     def test_prompts_use_zero_argument_escalation_and_plain_text_worker(self) -> None:
         root = Path(__file__).resolve().parents[1]
         front = (root / "prompts" / "front.md").read_text(encoding="utf-8")
-        worker = (root / "prompts" / "worker.md").read_text(encoding="utf-8")
+        worker_path = root / "prompts" / "worker.md"
+        # 规则拆成 skill 后，一部分内容不在 worker.md 里，要连 skill 一起看
+        worker = expand_includes(
+            worker_path.read_text(encoding="utf-8"), worker_path.parent
+        ) + "\n" + _all_prompt_text(root)
 
         self.assertIn("零参数工具 `escalate()`", front)
         self.assertIn("`escalate()` 没有参数", front)
@@ -1144,7 +1174,7 @@ class PlainAgentFlowTests(unittest.TestCase):
                 "conversation-1",
                 "Operator",
                 "self-open-id",
-                "正在处理",
+                "我自己来回答这个问题",
                 datetime.now(TZ),
             )
             service = AgentService.__new__(AgentService)
@@ -1193,16 +1223,19 @@ class PlainAgentFlowTests(unittest.TestCase):
             written = [call.args[1] for call in service.dws.update_card.await_args_list]
             self.assertNotIn("卡片识别失败，请等待普通文本回复。", written)
             self.assertIn("正在处理", written)
+            # 认领不到 message_id 的卡片：outgoing 里有内容一致的记录时，
+            # 不能被记成人工接管（否则每条回复都会触发冷却）。
             failed_card = HistoryMessage(
-                "card-message",
+                "",
                 "conversation-1",
                 "Operator",
                 "self-open-id",
-                "卡片识别失败，请等待普通文本回复。",
+                "正在处理",
                 datetime.now(TZ),
             )
             service._register_manual_messages([failed_card])
             self.assertIsNone(store.latest_manual("conversation-1"))
+            # 内容对不上 outgoing 的才是真正的人工发言
             service._register_manual_messages([manual])
             self.assertIsNotNone(store.latest_manual("conversation-1"))
             store.close()
@@ -2754,12 +2787,19 @@ class TaskToolsScriptTests(unittest.TestCase):
         env = {
             **os.environ,
             "DWS_TASK_CONTEXT": json.dumps(context or self.context),
+            # 子进程的 stdin/stdout 必须按 UTF-8 处理：Windows 默认用本地
+            # 代码页，传进去的中文会变成乱码，存进库里再读出来就对不上。
+            "PYTHONIOENCODING": "utf-8",
         }
         completed = subprocess.run(
             [sys.executable, str(self.script)],
             input=json.dumps(request) + "\n",
             capture_output=True,
             text=True,
+            # 脚本输出的中文按 UTF-8 编码；不指定的话 Windows 会用本地代码页
+            # 解码，遇到中文直接 UnicodeDecodeError，stdout 变成 None。
+            encoding="utf-8",
+            errors="replace",
             env=env,
             timeout=30,
         )
@@ -2788,6 +2828,7 @@ class TaskToolsScriptTests(unittest.TestCase):
             **os.environ,
             "DWS_TASK_CONTEXT": json.dumps(self.context),
             "DWS_TASK_CONTEXT_FILE": str(context_file),
+            "PYTHONIOENCODING": "utf-8",
         }
         completed = subprocess.run(
             [sys.executable, str(self.script)],
@@ -2804,6 +2845,8 @@ class TaskToolsScriptTests(unittest.TestCase):
             + "\n",
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             env=env,
             timeout=30,
         )
@@ -2969,6 +3012,8 @@ class TaskToolsScriptTests(unittest.TestCase):
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 env=env,
             )
             for _ in range(8)
@@ -3024,6 +3069,8 @@ class TaskToolsScriptTests(unittest.TestCase):
         env = {
             **os.environ,
             "DWS_TASK_CONTEXT": json.dumps(self.context),
+            # 同 _spawn：子进程标准流按 UTF-8，否则中文会按本地代码页乱码
+            "PYTHONIOENCODING": "utf-8",
         }
         processes = [
             subprocess.Popen(
@@ -3032,6 +3079,8 @@ class TaskToolsScriptTests(unittest.TestCase):
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 env=env,
             )
             for _ in range(4)
@@ -3353,9 +3402,11 @@ class StreamingCardDeferralTests(unittest.TestCase):
             rows = service.store.connection.execute(
                 "SELECT card_biz_id, delivery_status, card_flow_status FROM outgoing"
             ).fetchall()
+            # 卡片绑定在原来那一条投递行上，不是再插一条：
+            # 一份答复只该对应一条 outgoing 记录。
             self.assertEqual(
-                sorted(tuple(row) for row in rows),
-                [("card-biz", "sent", 3), ("card-biz", "sent", 3)],
+                [tuple(row) for row in rows],
+                [("card-biz", "sent", 3)],
             )
             service.dws.update_card.assert_any_call("card-biz", "最终正文", 3)
             status = service.store.connection.execute(
@@ -3410,7 +3461,8 @@ class StreamingCardDeferralTests(unittest.TestCase):
             self.assertEqual([tuple(row) for row in delivery], [("cancelled", None)])
 
             async def fake_silent_agent(batch, prior_attempt, *, front=False,
-                                        recent_context=(), agent_override=None):
+                                        recent_context=(), agent_override=None,
+                                        trace=None):
                 return AgentResult(
                     "session-silent", None, 0, at, at, silent=True
                 )
@@ -3637,7 +3689,11 @@ class TaskSnapshotTests(unittest.TestCase):
     def test_stage_prompts_cover_silence_tasks_and_drop_vision_query(self) -> None:
         root = Path(__file__).resolve().parents[1]
         front = (root / "prompts" / "front.md").read_text(encoding="utf-8")
-        worker = (root / "prompts" / "worker.md").read_text(encoding="utf-8")
+        worker_path = root / "prompts" / "worker.md"
+        # 规则拆成 skill 后，一部分内容不在 worker.md 里，要连 skill 一起看
+        worker = expand_includes(
+            worker_path.read_text(encoding="utf-8"), worker_path.parent
+        ) + "\n" + _all_prompt_text(root)
         supplement = (root / "prompts" / "supplement.md").read_text(encoding="utf-8")
 
         for name, text in (("front", front), ("worker", worker)):
@@ -4065,8 +4121,8 @@ class ReplyGuardTests(unittest.TestCase):
         from dws_dm_agent.reply_guard import reply_problem
 
         text = (
-            "CQNSHCYDN-1522 的标题是：【标签筛选】链主企业没有数据。"
-            "类型是故障，状态处理中，经办人于一-余意。"
+            "DEMO-1522 的标题是：【标签筛选】链主企业没有数据。"
+            "类型是故障，状态处理中，经办人赵六-钱七。"
         )
         self.assertEqual(reply_problem(text), "")
 

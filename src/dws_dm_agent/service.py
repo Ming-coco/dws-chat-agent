@@ -61,7 +61,7 @@ from .config import (
 )
 from .dashboard import AgentConfigStore, DashboardServer
 from .dws import DwsClient, _find_dws_error_code
-from .reply_guard import CONFIRM_REPLY, reply_problem
+from .reply_guard import NEEDS_APPROVAL_MARK, reply_problem
 from .project_config import ProjectStore
 from .run_trace import RunTrace, list_traces, load_trace, purge_expired
 from .core import new_trace_id
@@ -2061,24 +2061,27 @@ class AgentService:
             # 过程当正文交出来（实测整篇英文 Let me grep…，或只有一句
             # I'll read the issue first. 就结束），那不能发出去。
             problem = reply_problem(result.reply)
-            if problem == "asking_back":
-                # 向联系人索要权限、信息，或让他做决定。这类内容重算也没用——
-                # 那些决定属于小弈，不属于对方。直接换成固定话术，不重跑。
-                LOG.warning(
-                    "asking back replaced contact=%s chars=%d",
+            if problem == "uncertain_claim":
+                # 回复里向对方索要权限、信息或让他做决定。整条擦掉换成固定
+                # 话术对对方很不礼貌——他问问题，得到的是一句「我去问问」，
+                # 而且不知道问的是谁。改成保留原回复，只在结尾追加一行标注，
+                # 说清哪一点确实定不了。判断权交给小弈，对方仍能拿到能确定
+                # 的那部分答案。
+                LOG.info(
+                    "asking back annotated contact=%s chars=%d",
                     batch[0].contact.alias,
                     len(result.reply),
                 )
-                # 原文全量留一份：只记字符数的话，事后没法知道它到底想说什么
                 if trace is not None:
                     trace.guard(
-                        "asking_back",
-                        blocked=True,
+                        "uncertain_claim",
+                        blocked=False,
                         content=result.reply,
-                        extra={"chars": len(result.reply)},
+                        extra={"chars": len(result.reply), "action": "annotate"},
                     )
-                self._record_agent_result(batch, result, status="asking_back")
-                result.reply = CONFIRM_REPLY
+                body = result.reply.rstrip()
+                if NEEDS_APPROVAL_MARK not in body:
+                    result.reply = f"{body}\n\n{NEEDS_APPROVAL_MARK}"
                 problem = ""
             if problem:
                 LOG.warning(

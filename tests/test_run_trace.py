@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from dws_dm_agent.run_trace import (
@@ -114,10 +115,18 @@ class RunTraceTests(unittest.TestCase):
         self.assertTrue(item["blocked"])
 
     def test_purge_expired_removes_old_files(self) -> None:
-        # 造一个 10 天前的文件
-        old = self.root / "20261113-120000-old0.json"
+        # 造一个确实过期的文件：用「今天减去保留天数再减一天」，不写死日期，
+        # 否则测试跑到那天之后一星期就会因为基准自己过期而失败。
+        stale_day = datetime.now() - timedelta(days=DEFAULT_RETENTION_DAYS + 1)
+        old = self.root / f"{stale_day.strftime('%Y%m%d')}-120000-old0.json"
         self.root.mkdir(parents=True, exist_ok=True)
         old.write_text(json.dumps({"traceId": "old"}), encoding="utf-8")
+        # 本次的 trace 用当天日期，确保它不该被清掉
+        self.trace = RunTrace(
+            self.root,
+            trace_id=f"{datetime.now().strftime('%Y%m%d')}-120000-abcd",
+            contact="测试",
+        )
         self.trace.finish(status="sent")
 
         removed = purge_expired(self.root, DEFAULT_RETENTION_DAYS)
@@ -132,14 +141,23 @@ class RunTraceTests(unittest.TestCase):
         import time as _time
         base = int(_time.monotonic() * 1000)
         self.trace._base_ms = base
+        self.trace._start = base / 1000
+        # 把「当前时刻」也挪到同一基准之后，模拟 1.2 秒后发生的一次调用
+        self.trace._start = (base - 1200) / 1000
         self.trace.tool("bash", started_ms=base + 1200, duration_ms=300, content="x")
         path = self.trace.finish(status="sent")
         data = load_trace(path)
         step = data["steps"][0]
+        # 相对本次处理开始的偏移，落在 1.2 秒附近而不是几十万毫秒
         self.assertLess(step["started"], 5000, "偏移应在一秒量级")
+        self.assertGreaterEqual(step["started"], 0)
 
     def test_small_start_ms_kept_as_offset(self) -> None:
-        # 本来就是偏移的（比如手工构造），原样保留
+        # 落在本次处理区间内的值本来就是偏移（内部 _elapsed_ms 的结果），
+        # 原样保留，不要再减一次基准。
+        import time as _time
+        self.trace._start = _time.monotonic() - 10
+        self.trace._base_ms = int(self.trace._start * 1000)
         self.trace.tool("bash", started_ms=2100, duration_ms=100, content="x")
         path = self.trace.finish(status="sent")
         self.assertEqual(load_trace(path)["steps"][0]["started"], 2100)

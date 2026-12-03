@@ -1,66 +1,91 @@
-"""asking_back 判定的测试。
+"""不确定表述的判定测试。
 
-规则：向联系人索要权限、信息，或让他做决定，都不能发出去。
-换成固定话术「稍等，正在同步小弈确认中」。
+规则：回复里如果承认自己定不了（可能 / 我无法确认 / 还待核实），
+正文照发，只在结尾追加一句标注。说得确定的就不加。
 
-难点是别误伤——技术说明里「需要开通权限」是陈述事实，不是请求。
+区分要点：
+  · 「需要开通 X 权限」是确定的事实，不加标注；
+  · 「可能是缓存没刷新」是推测，加标注；
+  · 有具体出处（文件名、行号、code）的推测算有依据，不加标注；
+  · 「你不清楚就问 X」是在给对方指路，不是自己不确定。
 """
 
 from __future__ import annotations
 
 import unittest
 
-from dws_dm_agent.reply_guard import CONFIRM_REPLY, looks_like_asking_back, reply_problem
+from dws_dm_agent.reply_guard import (
+    NEEDS_APPROVAL_MARK,
+    has_uncertain_claim,
+    reply_problem,
+)
 
 
-class AskingBackTests(unittest.TestCase):
-    def test_asking_for_permission_is_rejected(self) -> None:
-        # 「或者由有库权限的人照上面语句跑一次」——把执行推给对方
-        text = "这台库对我这边打通，或者由有库权限的人照上面语句跑一次。"
-        self.assertTrue(looks_like_asking_back(text))
+class UncertainClaimTests(unittest.TestCase):
+    def test_speculation_is_flagged(self) -> None:
+        self.assertTrue(has_uncertain_claim("大概是配置的问题。"))
+        self.assertTrue(has_uncertain_claim("应该是权限没开导致的。"))
 
-    def test_asking_for_credentials_is_rejected(self) -> None:
-        self.assertTrue(looks_like_asking_back("请提供一下数据库的账号和密码。"))
+    def test_explicit_self_doubt_is_flagged(self) -> None:
+        # 说了「我无法确认」，后面提日志只是打算去查，还没查
+        self.assertTrue(has_uncertain_claim("这个我目前无法确认，需要查一下日志。"))
+        self.assertTrue(has_uncertain_claim("这一点我需要再核实一下。"))
 
-    def test_forcing_a_choice_is_rejected(self) -> None:
-        self.assertTrue(
-            looks_like_asking_back("是要改成先进材料，还是保留先进材料产业链？")
-        )
+    def test_pending_verification_is_flagged(self) -> None:
+        self.assertTrue(has_uncertain_claim("还待确认是不是数据同步的问题。"))
 
-    def test_requesting_an_action_is_rejected(self) -> None:
-        self.assertTrue(looks_like_asking_back("麻烦你帮忙看一下这个页面的报错。"))
-
-    def test_conditional_on_user_is_rejected(self) -> None:
-        self.assertTrue(
-            looks_like_asking_back("如果你把接口地址发我，我就可以直接查了。")
-        )
-
-    def test_plain_conclusion_passes(self) -> None:
-        text = "构建已经通过，镜像推到了 harbor.example.com/team/gateway。"
-        self.assertFalse(looks_like_asking_back(text))
+    def test_lack_of_evidence_is_flagged(self) -> None:
+        self.assertTrue(has_uncertain_claim("没有足够的证据支撑这个结论。"))
 
     def test_stating_a_permission_requirement_passes(self) -> None:
-        # 这是陈述，不是向对方要：没有主语「你/您」。
-        # 早先的规则把「需要开通」也拦了，这是误伤。
-        text = "这个接口需要开通数据库只读权限才能访问，当前账号没有该权限。"
-        self.assertFalse(looks_like_asking_back(text))
-
-    def test_stating_a_failure_passes(self) -> None:
+        # 确定的事实：说清楚缺什么就行，不该加标注
         self.assertFalse(
-            looks_like_asking_back("连不上，报错是 Connection REFUSED，端口 3306 超时。")
+            has_uncertain_claim("需要开通 ZX6093 的接口权限，开好后就能用了。")
+        )
+        self.assertFalse(
+            has_uncertain_claim(
+                "这个接口没有开通权限，日志里报的是 code 1002「没有该接口的访问权限」。"
+            )
         )
 
-    def test_the_fixed_reply_itself_passes(self) -> None:
-        # 固定话术不能被自己拦下来
-        self.assertFalse(looks_like_asking_back(CONFIRM_REPLY))
-
-    def test_stating_completed_work_passes(self) -> None:
+    def test_completed_work_passes(self) -> None:
         self.assertFalse(
-            looks_like_asking_back("SQL 已经执行，chain_name 从先进材料产业链改成了先进材料。")
+            has_uncertain_claim("导出功能已经修复并部署到测试环境，验证通过，文件能正常下载。")
+        )
+        self.assertFalse(
+            has_uncertain_claim(
+                "重庆产业链通用目录下的 mysql_编码更正_20261126.sql 已经生成并发到群里了。"
+            )
         )
 
-    def test_reply_problem_reports_asking_back(self) -> None:
-        self.assertEqual(reply_problem("请提供一下数据库的账号和密码。"), "asking_back")
+    def test_objective_statement_passes(self) -> None:
+        self.assertFalse(has_uncertain_claim("列表显示 34 家，导出返回的是 xlsx 文件。"))
+        self.assertFalse(
+            has_uncertain_claim("DEMO-1522 的标题是：【标签筛选】链主企业没有数据。")
+        )
+
+    def test_directing_contact_elsewhere_passes(self) -> None:
+        # 「你不清楚就问负责人」是在告诉对方怎么做，不是自己不确定
+        self.assertFalse(has_uncertain_claim("不清楚的话可以问一下接口负责人。"))
+        self.assertFalse(has_uncertain_claim("请看监控名单页面的导出按钮，点了会直接下载。"))
+
+    def test_speculation_with_evidence_passes(self) -> None:
+        # 有具体出处，属于有依据的推断
+        self.assertFalse(
+            has_uncertain_claim(
+                "可能是缓存没刷新。我在 ChainInfoServiceImpl.java 第 128 行看到"
+                "取值前没有强刷，建议先清一次缓存再看。"
+            )
+        )
+
+    def test_mark_is_not_added_twice(self) -> None:
+        text = f"可能是配置问题。{NEEDS_APPROVAL_MARK}"
+        self.assertFalse(has_uncertain_claim(text))
+
+    def test_reply_problem_reports_uncertain_claim(self) -> None:
+        self.assertEqual(reply_problem("大概是配置的问题。"), "uncertain_claim")
+        # 确定的不报
+        self.assertEqual(reply_problem("已经改好了并验证通过。"), "")
 
 
 if __name__ == "__main__":
