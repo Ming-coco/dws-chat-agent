@@ -323,7 +323,6 @@ def _resolve_project(
             "error": f"项目 {project} 的前端「{chosen.name}」缺少登录账号或密码",
             "hint": "页面测试需要登录，去「设置 → 项目配置」补上。",
         }
-    # 不用给 dataclass 挂动态字段，直接把选中的前端带出去
 
     # 生成一份临时配置给 e2e_runner 用。账号密码走环境变量，
     # 不落盘——配置文件里只写 ${VAR} 引用。
@@ -362,13 +361,13 @@ def _resolve_project(
         encoding="utf-8",
     )
 
-    # _resolve_project 已经把选中的前端作为第三项返回，直接用
+    # 账号密码走环境变量，不落盘；返回选中的前端供调用方组装提示
     environment = {
-        "E2E_BASE_URL": frontend.url,
-        "E2E_USER": frontend.login_user,
-        "E2E_PASS": frontend.login_password,
+        "E2E_BASE_URL": chosen.url,
+        "E2E_USER": chosen.login_user,
+        "E2E_PASS": chosen.login_password,
     }
-    return config_path, environment, frontend
+    return config_path, environment, chosen
 
 
 def _safe_name(name: str) -> str:

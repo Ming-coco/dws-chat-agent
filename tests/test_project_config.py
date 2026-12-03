@@ -17,6 +17,7 @@ import unittest
 from pathlib import Path
 
 from dws_dm_agent.project_config import (
+    FrontendConfig,
     MASK,
     DatabaseConfig,
     ProjectConfig,
@@ -42,8 +43,15 @@ class ProjectStoreTests(unittest.TestCase):
     def _sample(self, name: str = "项目甲") -> ProjectConfig:
         return ProjectConfig(
             name=name,
-            frontend="http://192.0.2.10:8090",
             note="UAT",
+            frontends=[
+                FrontendConfig(
+                    name="PC端",
+                    url="http://192.0.2.10:8090",
+                    login_user="analyst",
+                    login_password="login-secret",
+                ),
+            ],
             server=ServerConfig(
                 host="192.0.2.10", port=22, user="admin",
                 password="server-secret", deploy_dir="/opt/app",
@@ -54,8 +62,6 @@ class ProjectStoreTests(unittest.TestCase):
                     schema="app_db", user="root", password="db-secret",
                 ),
             ],
-            login_user="analyst",
-            login_password="login-secret",
         )
 
     def test_save_then_load(self) -> None:
@@ -145,23 +151,27 @@ class ProjectStoreTests(unittest.TestCase):
     def test_login_credentials_round_trip(self) -> None:
         self.store.save(self._sample())
         raw = json.loads((self.root / "项目甲.json").read_text(encoding="utf-8"))
-        self.assertEqual(raw["login_user"], "analyst")
-        self.assertEqual(raw["login_password"], "login-secret")
+        # 一个项目可以有多套前端，凭据挂在每套前端下面
+        self.assertEqual(raw["frontends"][0]["login_user"], "analyst")
+        self.assertEqual(raw["frontends"][0]["login_password"], "login-secret")
         self.assertEqual(raw["server"]["deployDir"], "/opt/app")
-        # 旧的 e2e 字段不该再出现
+        # 旧的单前端字段不该再出现
+        self.assertNotIn("frontend", raw)
         self.assertNotIn("e2e", raw)
 
     def test_login_password_is_masked(self) -> None:
         self.store.save(self._sample())
         masked = self.store.load("项目甲").to_dict(mask_password=True)
-        self.assertEqual(masked["login_password"], MASK)
+        self.assertEqual(masked["frontends"][0]["login_password"], MASK)
 
     def test_masked_login_password_keeps_previous(self) -> None:
         self.store.save(self._sample())
         config = self.store.load("项目甲")
-        config.login_password = MASK
+        config.frontends[0].login_password = MASK
         self.store.save(config)
-        self.assertEqual(self.store.load("项目甲").login_password, "login-secret")
+        self.assertEqual(
+            self.store.load("项目甲").frontends[0].login_password, "login-secret"
+        )
 
 
 if __name__ == "__main__":

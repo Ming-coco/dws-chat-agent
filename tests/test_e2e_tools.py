@@ -23,7 +23,12 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 from dws_dm_agent.runners import e2e_tools
-from dws_dm_agent.project_config import ProjectConfig, ProjectStore, ServerConfig
+from dws_dm_agent.project_config import (
+    FrontendConfig,
+    ProjectConfig,
+    ProjectStore,
+    ServerConfig,
+)
 
 
 class ProjectBridgeTests(unittest.TestCase):
@@ -47,9 +52,14 @@ class ProjectBridgeTests(unittest.TestCase):
         self.store.save(
             ProjectConfig(
                 name=name,
-                frontend=frontend,
-                login_user="tester",
-                login_password="secret",
+                frontends=[
+                    FrontendConfig(
+                        name="PC端",
+                        url=frontend,
+                        login_user="tester",
+                        login_password="secret",
+                    )
+                ],
                 server=ServerConfig(host="192.0.2.10"),
             )
         )
@@ -62,7 +72,10 @@ class ProjectBridgeTests(unittest.TestCase):
         result = e2e_tools._list_projects()
         names = [item["project"] for item in result["projects"]]
         self.assertEqual(names, ["项目甲"])
-        self.assertEqual(result["projects"][0]["frontend"], "http://192.0.2.10:8090")
+        self.assertEqual(
+            result["projects"][0]["frontends"][0]["url"],
+            "http://192.0.2.10:8090",
+        )
 
     def test_empty_list_gives_actionable_hint(self) -> None:
         result = e2e_tools._list_projects()
@@ -98,10 +111,15 @@ class ProjectBridgeTests(unittest.TestCase):
         self.store.save(ProjectConfig(name="空项目"))
         result = e2e_tools._resolve_project("空项目")
         self.assertIsInstance(result, dict)
-        self.assertIn("没填前端地址", result["error"])
+        self.assertIn("没有配置前端", result["error"])
 
     def test_project_without_login_is_rejected(self) -> None:
-        self.store.save(ProjectConfig(name="无账号", frontend="http://x"))
+        self.store.save(
+            ProjectConfig(
+                name="无账号",
+                frontends=[FrontendConfig(name="PC端", url="http://x")],
+            )
+        )
         result = e2e_tools._resolve_project("无账号")
         self.assertIsInstance(result, dict)
         self.assertIn("登录账号", result["error"])
@@ -110,7 +128,8 @@ class ProjectBridgeTests(unittest.TestCase):
         self._configure("项目甲")
         resolved = e2e_tools._resolve_project("项目甲")
         self.assertIsInstance(resolved, tuple)
-        config_path, environment = resolved
+        config_path, environment, frontend = resolved
+        self.assertEqual(frontend.name, "PC端")
 
         # 账号密码走环境变量，配置文件里只留变量名
         text = config_path.read_text(encoding="utf-8")
@@ -142,9 +161,14 @@ class RunPayloadTests(unittest.TestCase):
         self.store.save(
             ProjectConfig(
                 name="项目甲",
-                frontend="http://192.0.2.10:8090",
-                login_user="tester",
-                login_password="secret",
+                frontends=[
+                    FrontendConfig(
+                        name="PC端",
+                        url="http://192.0.2.10:8090",
+                        login_user="tester",
+                        login_password="secret",
+                    )
+                ],
             )
         )
         self._env = mock.patch.dict(
