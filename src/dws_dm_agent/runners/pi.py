@@ -54,6 +54,11 @@ def command(profile: Any, mount_escalate: bool = False, *, model_override: str |
     mount_e2e = profile.options.get("e2e") is not False
     if mount_e2e:
         result.extend(["--extension", str(Path(__file__).with_name("pi_e2e.ts"))])
+    # 只读数据库查询：默认挂载。连的是「设置 → 项目配置」里登记的库，
+    # 写操作由 MySQL 的 READ ONLY 事务拦住，不靠模型自觉。
+    mount_db = profile.options.get("database") is not False
+    if mount_db:
+        result.extend(["--extension", str(Path(__file__).with_name("pi_db.ts"))])
     configured_tools = profile.options.get(
         "tools", "read,grep,find,ls" if profile.read_only else ""
     )
