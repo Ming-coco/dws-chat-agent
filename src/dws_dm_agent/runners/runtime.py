@@ -1262,6 +1262,15 @@ class AgentRuntime:
             env_file = (self._config_dir / ".env").resolve()
             if env_file.is_file():
                 environment["DWS_E2E_ENV_FILE"] = str(env_file)
+        if protocol == "pi-rpc" and stage.profile.options.get("database") is not False:
+            # 数据库查询只需要脚本路径和解释器；凭据在 state/projects 下，
+            # 由后端自己读，绝不进命令行参数或提示词。
+            environment["DWS_DB_PYTHON"] = sys.executable
+            environment["DWS_DB_SCRIPT"] = str(
+                Path(__file__).with_name("db_tools.py").resolve()
+            )
+            if self._state_dir is not None:
+                environment["DWS_STATE_DIR"] = str(self._state_dir)
         if protocol == "pi-rpc" and stage.profile.options.get("gitlab") is not False:
             # 与 jira 同样的约定：脚本路径经环境变量传，令牌由后端自己从
             # 进程环境或部署目录的 .env 读取，绝不进命令行参数或提示词。

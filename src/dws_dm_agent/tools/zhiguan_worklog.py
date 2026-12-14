@@ -2248,6 +2248,63 @@ def oauth_exchange(cfg: dict, state_dir: Path, code: str) -> dict:
     return tok
 
 
+def listen_and_exchange(cfg: dict, state_dir: Path, redirect: str, url: str) -> None:
+    """在回调地址上等浏览器跳回来，拿到 code 立刻换 token。"""
+    import http.server
+    import threading
+    import urllib.parse as up
+
+    parsed = up.urlparse(redirect)
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or 80
+    want_path = parsed.path or "/"
+    result = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            query = up.parse_qs(up.urlparse(self.path).query)
+            code = (query.get("code") or [""])[0]
+            err = (query.get("error") or [""])[0]
+            body = "<html><meta charset='utf-8'><body>"
+            if code:
+                try:
+                    tok = oauth_exchange(cfg, state_dir, code)
+                    result["ok"] = tok
+                    body += "<h3>授权成功，可以关掉这个页面了。</h3>"
+                except SystemExit as exc:
+                    result["err"] = str(exc)
+                    body += "<h3>换取 token 失败</h3><pre>%s</pre>" % exc
+            elif err:
+                result["err"] = err
+                body += "<h3>授权失败：%s</h3>" % err
+            else:
+                body += "<h3>没有拿到 code</h3>"
+            body += "</body></html>"
+            data = body.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *a):  # 别把访问日志刷到 cron.log 里
+            return
+
+    server = http.server.HTTPServer((host, port), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    log("本地已就绪，请在浏览器里打开这个链接并点「同意」（等 5 分钟）：\n")
+    log(url)
+    log("\n等待回调 %s …" % redirect)
+    deadline = time.time() + 300
+    while time.time() < deadline and not result:
+        time.sleep(0.5)
+    server.shutdown()
+    if result.get("ok"):
+        log("[auth] 授权成功，scope=%s" % result["ok"].get("scope"))
+        return
+    raise SystemExit("授权未完成：%s" % (result.get("err") or "等待超时，请重新运行"))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="把本地工作痕迹填成智管工时草稿")
     ap.add_argument("action", choices=["fill", "context", "check", "authorize"], nargs="?", default="fill")
@@ -2262,6 +2319,8 @@ def main(argv=None):
     ap.add_argument("--redirect", default="http://127.0.0.1:8765/callback",
                     help="authorize 用的回调地址，要与智管里登记的 client 一致")
     ap.add_argument("--code", default="", help="authorize 之后，把浏览器回调地址里的 code 贴进来")
+    ap.add_argument("--listen", action="store_true",
+                    help="authorize 时在本地起服务接回调，浏览器一跳回来就自动换 token")
     args = ap.parse_args(argv)
 
     state_dir = Path(args.state_dir) if args.state_dir else DEFAULT_STATE_DIR
@@ -2276,6 +2335,11 @@ def main(argv=None):
             return 0
         url = oauth_authorize(cfg, state_dir, args.redirect,
                               scope=" ".join(cfg["mcp"].get("scopes") or []))
+        if args.listen:
+            # 本地起个小服务接回调：浏览器一跳过来就直接换 token，
+            # 省得手抄 code——授权码只能用一次，抄慢一点就失效了
+            listen_and_exchange(cfg, state_dir, args.redirect, url)
+            return 0
         log("在浏览器里打开下面这个链接，授权后把地址栏里 code= 后面的值贴回来：\n")
         log(url)
         log("\n然后运行：\n  python -m dws_dm_agent.tools.zhiguan_worklog authorize --code <code>")
