@@ -262,3 +262,22 @@ schtasks /Delete /TN "ZhiguanWorklogDaily" /F
 - 日历读的是你自己钉钉账号的日历：请假要建在日历上才会被识别（全天或 ≥4 小时的请假视为整天不在）。
 - 只有登录状态才会触发（计划任务是 Interactive only）；机器关机的那天不会补跑，需要手动 `--date` 补。
 - 令牌 1 小时过期，靠 refresh_token 自动续；如果 refresh_token 也被吊销，需要重新授权。
+
+### 授权失效了怎么办
+
+`refresh_token` 一旦失效，服务端会返回 `invalid_grant`，此时**必须人工重新授权**。工具会自动发一封「授权已失效，需要重新授权」的邮件，不会静默停摆。
+
+```powershell
+# 1) 生成授权链接（默认回调 http://127.0.0.1:8765/callback）
+python -m dws_dm_agent.tools.zhiguan_worklog authorize
+
+# 2) 浏览器打开链接、点同意，把跳转后地址里 code= 后面的值贴回来
+python -m dws_dm_agent.tools.zhiguan_worklog authorize --code <code>
+
+# 3) 恢复后补填漏掉的日子
+python -m dws_dm_agent.tools.zhiguan_worklog fill --days-back 10 --force
+```
+
+回调地址必须与智管里登记的 `client` 一致，否则授权页会报「OAuth 回调地址与注册信息不一致」。换机器或换端口时，用 `--redirect` 指定，并确认该地址已在智管登记。
+
+`config.json` 的 `mcp` 段里可以显式写 `redirect_uri`，避免每次手动传。

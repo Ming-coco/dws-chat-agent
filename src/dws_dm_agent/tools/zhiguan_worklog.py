@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -73,6 +74,10 @@ def save_json(path: Path, data) -> None:
 # --------------------------------------------------------------------------- MCP
 
 
+class AuthExpired(RuntimeError):
+    """refresh_token 失效，必须人工重新授权。"""
+
+
 class McpClient:
     def __init__(self, cfg: dict, state_dir: Path):
         self.cfg = cfg
@@ -125,8 +130,17 @@ class McpClient:
             method="POST",
         )
         req.add_header("Content-Type", "application/x-www-form-urlencoded")
-        with urllib.request.urlopen(req, timeout=30) as r:
-            new = json.loads(r.read().decode())
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                new = json.loads(r.read().decode())
+        except urllib.error.HTTPError as exc:
+            detail = (exc.read() or b"").decode("utf-8", "replace")[:300]
+            raise AuthExpired(
+                "refresh_token 已失效（HTTP %s）%s\n"
+                "需要重新授权：\n"
+                "  python -m dws_dm_agent.tools.zhiguan_worklog authorize\n"
+                "  python -m dws_dm_agent.tools.zhiguan_worklog authorize --code <回调里的 code>"
+                % (exc.code, ("：" + detail) if detail else ""))
         new["obtained_at"] = int(time.time())
         new.setdefault("client_id", self.client_id)
         new.setdefault("resource", self.resource)
@@ -2176,9 +2190,67 @@ def notify_mail(state_dir: Path, cfg: dict, results: list, renotify: bool = Fals
     return sent
 
 
+def oauth_authorize(cfg: dict, state_dir: Path, redirect: str, scope: str = "") -> str:
+    """生成带 PKCE 的授权链接，并把 verifier 存下来等回调。"""
+    verifier = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")
+    challenge = base64.urlsafe_b64encode(
+        hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    save_json(state_dir / "pkce.json", {"verifier": verifier, "redirect_uri": redirect,
+                                        "created_at": int(time.time())})
+    params = {
+        "response_type": "code",
+        "client_id": cfg["mcp"]["client_id"],
+        "redirect_uri": redirect,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+        "resource": cfg["mcp"]["resource"],
+        "state": base64.urlsafe_b64encode(os.urandom(12)).decode().rstrip("="),
+    }
+    if scope:
+        params["scope"] = scope
+    return "%s/api/work-hours/mcp/oauth/authorize?%s" % (
+        cfg["mcp"]["base"], urllib.parse.urlencode(params))
+
+
+def oauth_exchange(cfg: dict, state_dir: Path, code: str) -> dict:
+    """用授权码换 token，并落盘。"""
+    saved = load_json(state_dir / "pkce.json", None)
+    if not saved or not saved.get("verifier"):
+        raise SystemExit("找不到 PKCE 记录，请先运行 authorize 生成授权链接")
+    form = {
+        "grant_type": "authorization_code",
+        "code": code,
+        "client_id": cfg["mcp"]["client_id"],
+        "redirect_uri": saved["redirect_uri"],
+        "code_verifier": saved["verifier"],
+        "resource": cfg["mcp"]["resource"],
+    }
+    req = urllib.request.Request(
+        cfg["mcp"]["base"] + "/api/work-hours/mcp/oauth/token",
+        data=urllib.parse.urlencode(form).encode(),
+        method="POST",
+    )
+    req.add_header("Content-Type", "application/x-www-form-urlencoded")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            tok = json.loads(r.read().decode())
+    except urllib.error.HTTPError as exc:
+        detail = (exc.read() or b"").decode("utf-8", "replace")[:400]
+        raise SystemExit("换取 token 失败 HTTP %s：%s" % (exc.code, detail))
+    tok["obtained_at"] = int(time.time())
+    tok.setdefault("client_id", cfg["mcp"]["client_id"])
+    tok.setdefault("resource", cfg["mcp"]["resource"])
+    save_json(state_dir / cfg["mcp"].get("token_path", TOKEN_NAME), tok)
+    try:
+        (state_dir / "pkce.json").unlink()
+    except OSError:
+        pass
+    return tok
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="把本地工作痕迹填成智管工时草稿")
-    ap.add_argument("action", choices=["fill", "context", "check"], nargs="?", default="fill")
+    ap.add_argument("action", choices=["fill", "context", "check", "authorize"], nargs="?", default="fill")
     ap.add_argument("--date", action="append", default=None, help="YYYY-MM-DD，可重复；默认今天")
     ap.add_argument("--days-back", type=int, default=0, help="从今天往前补几天（跳过已填/周末）")
     ap.add_argument("--dry-run", action="store_true", help="只计算不写草稿")
@@ -2187,12 +2259,27 @@ def main(argv=None):
     ap.add_argument("--notify-test", action="store_true", help="只发一封测试邮件后退出")
     ap.add_argument("--renotify", action="store_true", help="今天已发过邮件时强制再发一封")
     ap.add_argument("--state-dir", default=None)
+    ap.add_argument("--redirect", default="http://127.0.0.1:8765/callback",
+                    help="authorize 用的回调地址，要与智管里登记的 client 一致")
+    ap.add_argument("--code", default="", help="authorize 之后，把浏览器回调地址里的 code 贴进来")
     args = ap.parse_args(argv)
 
     state_dir = Path(args.state_dir) if args.state_dir else DEFAULT_STATE_DIR
     cfg = load_json(state_dir / CONFIG_NAME, None)
     if cfg is None:
         raise SystemExit("找不到配置：%s" % (state_dir / CONFIG_NAME))
+
+    if args.action == "authorize":
+        if args.code:
+            tok = oauth_exchange(cfg, state_dir, args.code)
+            log("[auth] 授权成功，scope=%s" % tok.get("scope"))
+            return 0
+        url = oauth_authorize(cfg, state_dir, args.redirect,
+                              scope=" ".join(cfg["mcp"].get("scopes") or []))
+        log("在浏览器里打开下面这个链接，授权后把地址栏里 code= 后面的值贴回来：\n")
+        log(url)
+        log("\n然后运行：\n  python -m dws_dm_agent.tools.zhiguan_worklog authorize --code <code>")
+        return 0
 
     if args.notify_test:
         note = cfg.get("notify") or {}
@@ -2223,7 +2310,32 @@ def main(argv=None):
                          ensure_ascii=False, indent=2))
         return 0
 
-    client = McpClient(cfg, state_dir).connect()
+    try:
+        client = McpClient(cfg, state_dir).connect()
+    except AuthExpired as exc:
+        # 授权过期不能再静默崩掉：定时任务里没人看得见 traceback，
+        # 结果就是一停好几天。这里发一封邮件，并把当天记进日志。
+        log("[auth] %s" % exc)
+        append_log(state_dir, {
+            "at": datetime.now().isoformat(timespec="seconds"),
+            "date": date.today().isoformat(),
+            "status": "auth_expired",
+            "detail": str(exc).splitlines()[0],
+        })
+        today = date.today().isoformat()
+        if not args.no_notify:
+            send_mail(
+                cfg,
+                "【智管工时】授权已失效，需要重新授权",
+                "智管工时的授权过期了，从 %s 起不会再生成草稿。\n"
+                "修复：在仓库目录执行下面两条命令。\n"
+                "  1) 生成授权链接：python -m dws_dm_agent.tools.zhiguan_worklog authorize\n"
+                "  2) 浏览器授权后，把回调地址里的 code 贴回来：\n"
+                "     python -m dws_dm_agent.tools.zhiguan_worklog authorize --code <code>\n"
+                "恢复后补填漏掉的日子：\n"
+                "  python -m dws_dm_agent.tools.zhiguan_worklog fill --days-back 10 --force" % today,
+            )
+        return 2
 
     if args.action == "check":
         tok = client.ensure_token()
