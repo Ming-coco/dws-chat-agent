@@ -117,7 +117,22 @@ a { color: inherit; }
 .project-lockup strong { display: block; font-size: clamp(15px, 1.6vw, 20px); letter-spacing: .08em; }
 .project-lockup span { display: block; max-width: 72ch; overflow: hidden; color: var(--muted); font-size: 9px; letter-spacing: .09em; text-overflow: ellipsis; white-space: nowrap; text-transform: uppercase; }
 .topbar-actions { display: flex; align-items: center; gap: 14px; }
-.theme-link { min-height: 40px; display: inline-grid; place-items: center; padding: 0 14px; border: 1px solid var(--line); color: var(--muted); font-size: 10px; letter-spacing: .12em; text-decoration: none; }
+.theme-link { min-height: 40px; display: inline-flex; align-items: center; gap: 6px; padding: 0 14px; border: 1px solid var(--line); color: var(--muted); font-size: 10px; letter-spacing: .12em; text-decoration: none; }
+
+/* 未处理待确认的角标；数量为 0 时元素带 hidden 属性，不显示 */
+.review-badge {
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--urgent);
+  color: #fff;
+  font-size: 10px;
+  line-height: 16px;
+  letter-spacing: 0;
+  text-align: center;
+  flex: none;
+}
+.review-badge[hidden] { display: none; }
 .theme-link:hover, .theme-link:focus-visible { color: var(--accent-ink); border-color: var(--accent); outline: 0; }
 .service-state { min-height: 40px; display: flex; align-items: center; gap: 10px; padding: 0 14px; border-left: 2px solid var(--accent); background: var(--panel); color: var(--text-secondary); font-size: 11px; white-space: nowrap; }
 .pulse { width: 8px; height: 8px; background: var(--danger); box-shadow: 0 0 0 5px var(--danger-soft); transform: rotate(45deg); }

@@ -42,6 +42,27 @@ _PROFILE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
 _INCLUDE_PATTERN = re.compile(r"\{\{include:([^}]+)\}\}")
 
 
+def _count_pending(database: Path) -> int:
+    """还没处理完的待审核条数。
+
+    首页要显示这个数字，所以放在 snapshot 里一起轮询，省一次请求。
+    表不存在或读失败都当 0——看板不该因为这块查不出来就不显示。
+    """
+    try:
+        import sqlite3
+
+        connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True, timeout=5)
+        try:
+            row = connection.execute(
+                "SELECT COUNT(*) FROM pending_messages WHERE status = 'pending'"
+            ).fetchone()
+            return int(row[0]) if row else 0
+        finally:
+            connection.close()
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def _skill_description(text: str) -> str:
     """取 SKILL.md 头部 front matter 里的 description。
 
@@ -857,7 +878,6 @@ class DashboardServer:
     def __init__(
         self,
         database: Path,
-        runtime_state: Path,
         html: Path,
         contacts: Mapping[str, str],
         timezone: tzinfo,
@@ -873,11 +893,16 @@ class DashboardServer:
         trace_loader: Any = None,
         sandbox_status: Callable[[], dict[str, Any]] | None = None,
         sandbox_refresh: Callable[[], dict[str, Any]] | None = None,
+        # 待审核消息的接口处理器；为 None 时相关路由返回 404
+        pending_handler: Any = None,
     ) -> None:
+        # 待审核消息的接口处理器；为 None 时相关路由返回 404
+        self.pending_handler = pending_handler
         self.database = database.resolve()
-        self.runtime_state = runtime_state.resolve()
         self.html = html.resolve()
         self.settings_html = self.html.with_name("settings.html")
+        # 待确认页面，和看板同一目录
+        self.pending_html = self.html.with_name("pending.html")
         self.diamond_html = self.html.with_name("diamond-preview.html")
         self.diamond_css = self.html.with_name("diamond-preview.css")
         self.diamond_favicon = self.html.with_name("diamond-favicon.svg")
@@ -970,10 +995,9 @@ class DashboardServer:
                         "text/css; charset=utf-8",
                     )
                     return
-                if path == "/":
-                    self._send(dashboard.html.read_bytes(), "text/html; charset=utf-8")
-                    return
-                if path in {"/diamond-preview", "/diamond-preview.html"}:
+                if path in {"/", "/diamond-preview", "/diamond-preview.html"}:
+                    # 只保留钻石版首页：两个页面的功能是重复的，
+                    # 维护两套只会让改动漏掉一边。
                     if not dashboard.diamond_html.is_file():
                         self.send_error(404)
                         return
@@ -994,6 +1018,16 @@ class DashboardServer:
                         return
                     self._send(
                         dashboard.settings_html.read_bytes(),
+                        "text/html; charset=utf-8",
+                    )
+                    return
+                if path in {"/pending", "/pending.html"}:
+                    pending_html = dashboard.pending_html
+                    if not pending_html.is_file():
+                        self.send_error(404)
+                        return
+                    self._send(
+                        pending_html.read_bytes(),
                         "text/html; charset=utf-8",
                     )
                     return
@@ -1162,6 +1196,32 @@ class DashboardServer:
                         return
                     self._send_json(report)
                     return
+                if path == "/api/pending" and dashboard.pending_handler is not None:
+                    try:
+                        # 支持 ?status=all 看历史，默认只看待处理
+                        query = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+                        status = (query.get("status") or ["pending"])[0]
+                        self._send_json(
+                            dashboard.pending_handler("list", 0, {"status": status})
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        self._send_json({"error": str(exc)}, status=500)
+                    return
+                if path.startswith("/api/pending/") and dashboard.pending_handler is not None:
+                    parts = path[len("/api/pending/"):].split("/")
+                    raw_id = parts[0] if parts else ""
+                    try:
+                        pending_id = int(raw_id)
+                    except ValueError:
+                        self._send_json({"error": "id 必须是数字"}, status=400)
+                        return
+                    try:
+                        self._send_json(dashboard.pending_handler("detail", pending_id))
+                    except Exception as exc:  # noqa: BLE001
+                        payload = getattr(exc, "payload", None) or {"error": str(exc)}
+                        status = getattr(exc, "status", 500)
+                        self._send_json(payload, status=status)
+                    return
                 self.send_error(404)
 
             def do_POST(self) -> None:
@@ -1174,7 +1234,13 @@ class DashboardServer:
                     "/api/sandbox/rebuild": dashboard.sandbox_refresh is not None,
                     "/api/project-config": dashboard.project_store is not None,
                 }
-                if not allowed.get(path, False):
+                # 待审核的三个写操作共用前缀，单独判断
+                is_pending_write = (
+                    dashboard.pending_handler is not None
+                    and path.startswith("/api/pending/")
+                    and path.rsplit("/", 1)[-1] in {"resolve", "dismiss"}
+                )
+                if not allowed.get(path, False) and not is_pending_write:
                     self.send_error(404)
                     return
                 origin = self.headers.get("Origin")
@@ -1184,6 +1250,41 @@ class DashboardServer:
                 }
                 if origin and origin not in allowed_origins:
                     self._send_json({"error": "不允许的请求来源"}, status=403)
+                    return
+                if is_pending_write:
+                    try:
+                        length = int(self.headers.get("Content-Length") or 0)
+                    except ValueError:
+                        length = 0
+                    body: dict[str, Any] = {}
+                    if length > 0:
+                        if length > 200_000:
+                            self._send_json({"error": "请求大小无效"}, status=413)
+                            return
+                        try:
+                            parsed = json.loads(self.rfile.read(length) or b"{}")
+                            if isinstance(parsed, Mapping):
+                                body = dict(parsed)
+                        except json.JSONDecodeError:
+                            self._send_json({"error": "请求不是合法 JSON"}, status=400)
+                            return
+                    parts = path[len("/api/pending/"):].split("/")
+                    try:
+                        pending_id = int(parts[0])
+                    except (ValueError, IndexError):
+                        self._send_json({"error": "id 必须是数字"}, status=400)
+                        return
+                    action = parts[-1]
+                    try:
+                        result = dashboard.pending_handler(
+                            action, pending_id, body
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        payload = getattr(exc, "payload", None) or {"error": str(exc)}
+                        status = getattr(exc, "status", 500)
+                        self._send_json(payload, status=status)
+                        return
+                    self._send_json(result)
                     return
                 if path == "/api/sandbox/rebuild":
                     if dashboard.sandbox_refresh is None:
@@ -1342,10 +1443,26 @@ class DashboardServer:
         }
 
     def _runtime(self) -> dict[str, Any]:
+        """从数据库读运行状态。
+
+        以前读 runtime.json，但服务在写、看板在读，Windows 上替换文件会
+        被读句柄挡住；放进 audit.sqlite3 的单行表后就没有这个竞争了。
+        """
         try:
-            value = json.loads(self.runtime_state.read_text(encoding="utf-8"))
+            connection = sqlite3.connect(
+                f"file:{self.database}?mode=ro", uri=True, timeout=5
+            )
+            try:
+                row = connection.execute(
+                    "SELECT payload FROM runtime_state WHERE id = 1"
+                ).fetchone()
+            finally:
+                connection.close()
+            if not row:
+                return {}
+            value = json.loads(row[0])
             return value if isinstance(value, dict) else {}
-        except (OSError, json.JSONDecodeError):
+        except Exception:  # noqa: BLE001 读不到就当没有运行中任务
             return {}
 
     def _queued(
@@ -1423,9 +1540,19 @@ class DashboardServer:
         for row in rows:
             sent += row["status"] in {"sent", "shadow"}
             errors += row["status"] == "error"
+        # 待审核数：顶栏那个入口要显示，跟着快照一起轮询，省一次请求
+        pending = 0
+        try:
+            found = connection.execute(
+                "SELECT COUNT(*) FROM pending_messages WHERE status = 'pending'"
+            ).fetchone()
+            pending = int(found[0]) if found else 0
+        except Exception:  # noqa: BLE001 表还没有时不算错
+            pending = 0
         return {
             "active": len(runtime.get("active", [])),
             "queued": len(queued),
             "sentToday": sent,
             "errorsToday": errors,
+            "pendingReview": pending,
         }

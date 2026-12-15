@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-design="diamond">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>待确认 · dws</title>
+  <link rel="icon" href="/diamond-favicon.svg?v=3" type="image/svg+xml">
+  <link rel="stylesheet" href="/diamond-preview.css?v=11">
+  <!-- 主题变量由 theme.js 写入，不加载的话配色会和主页面差一档 -->
+  <script src="/theme.js"></script>
+  <style>
+    /* 这一页复用钻石版的变量与页头，只在下面补「左列表 + 右内容」的骨架 */
+    .review-main {
+      max-width: 1500px;
+      margin: 0 auto;
+      padding: 26px 32px 40px;
+    }
+    .review-title {
+      display: flex;
+      align-items: baseline;
+      gap: 14px;
+      margin-bottom: 6px;
+    }
+    .review-title h2 {
+      margin: 0;
+      font-size: 30px;
+      letter-spacing: -0.01em;
+      color: var(--text);
+    }
+    .review-title span {
+      font-family: 'IBM Plex Mono', ui-monospace, monospace;
+      font-size: 11px;
+      letter-spacing: .18em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    .review-tabs {
+      display: flex;
+      gap: 8px;
+      margin-left: auto;
+    }
+    .review-tab {
+      padding: 5px 14px;
+      border: 1px solid var(--line-strong);
+      background: transparent;
+      color: var(--muted);
+      font-family: 'IBM Plex Mono', ui-monospace, monospace;
+      font-size: 11px;
+      letter-spacing: .1em;
+      cursor: pointer;
+      transition: color .18s, border-color .18s, background .18s;
+    }
+    .review-tab:hover { color: var(--text); }
+    .review-tab.active {
+      color: var(--accent-text);
+      background: var(--accent);
+      border-color: var(--accent);
+    }
+
+    .review-hint {
+      margin: 0 0 20px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .review-grid {
+      display: grid;
+      grid-template-columns: 260px minmax(0, 1fr);
+      gap: 18px;
+      height: calc(100vh - 220px);
+      min-height: 460px;
+    }
+
+    /* 左侧联系人：和节点卡片同一套描边 + 直角 */
+    .review-side {
+      overflow-y: auto;
+      border: 1px solid var(--line-strong);
+      background: color-mix(in srgb, var(--panel) 88%, transparent);
+      clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 0 100%);
+    }
+    .review-side-head {
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--line-strong);
+      font-family: 'IBM Plex Mono', ui-monospace, monospace;
+      font-size: 10px;
+      letter-spacing: .16em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+    .review-contact {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 13px 14px;
+      border-bottom: 1px solid color-mix(in srgb, var(--line-strong) 60%, transparent);
+      cursor: pointer;
+      transition: background .18s var(--diamond-ease), border-color .18s var(--diamond-ease);
+    }
+    .review-contact:hover { background: var(--panel-2); }
+    .review-contact.active {
+      background: var(--accent-soft);
+      border-left: 2px solid var(--accent);
+      padding-left: 12px;
+    }
+    .review-contact .label { font-size: 14px; color: var(--text); }
+    .review-contact .badge {
+      min-width: 22px;
+      padding: 1px 7px;
+      font-family: 'IBM Plex Mono', ui-monospace, monospace;
+      font-size: 11px;
+      text-align: center;
+      color: var(--accent-text);
+      background: var(--accent);
+    }
+
+    /* 右侧主体 */
+    .review-main-panel {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      border: 1px solid var(--line-strong);
+      background: color-mix(in srgb, var(--control-deep) 87%, transparent);
+      clip-path: polygon(0 0, calc(100% - 22px) 0, 100% 22px, 100% 100%, 0 100%);
+    }
+    .review-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 13px 18px;
+      border-bottom: 1px solid var(--line-strong);
+    }
+    .review-head .who { font-size: 15px; color: var(--text); }
+    .review-head .index {
+      font-family: 'IBM Plex Mono', ui-monospace, monospace;
+      font-size: 10px;
+      letter-spacing: .16em;
+      color: var(--muted);
+    }
+    .review-actions { display: flex; gap: 8px; }
+
+    /* 轮播：左右箭头 + 当前第几条 */
+    .review-pager {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-left: auto;
+      margin-right: 16px;
+    }
+    .pager-btn {
+      width: 26px;
+      height: 26px;
+      border: 1px solid var(--line-strong);
+      background: transparent;
+      color: var(--muted);
+      font-size: 15px;
+      line-height: 1;
+      cursor: pointer;
+      transition: color .18s, border-color .18s;
+    }
+    .pager-btn:hover:not(:disabled) {
+      color: var(--accent-ink);
+      border-color: var(--accent-border);
+    }
+    .pager-btn:disabled { opacity: .3; cursor: default; }
+    .pager-count {
+      min-width: 48px;
+      text-align: center;
+      font-family: 'IBM Plex Mono', ui-monospace, monospace;
+      font-size: 11px;
+      letter-spacing: .1em;
+      color: var(--muted);
+    }
+    /* hidden 属性会被 display:flex 覆盖，这里显式让它失效 */
+    .review-actions[hidden] { display: none; }
+    .review-pager[hidden] { display: none; }
+
+    .review-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 18px;
+    }
+
+    .review-block {
+      margin-bottom: 16px;
+      padding: 14px 16px;
+      border: 1px solid var(--line-strong);
+      background: color-mix(in srgb, var(--panel) 88%, transparent);
+    }
+    .review-block.warn { border-color: var(--danger-border); }
+    .review-block.draft { border-left: 2px solid var(--accent); }
+    .review-block h4 {
+      margin: 0 0 9px;
+      font-family: 'IBM Plex Mono', ui-monospace, monospace;
+      font-size: 10px;
+      letter-spacing: .16em;
+      text-transform: uppercase;
+      color: var(--muted);
+      font-weight: 400;
+    }
+    .review-block p {
+      margin: 0;
+      white-space: pre-wrap;
+      line-height: 1.7;
+      color: var(--text-secondary);
+      font-size: 14px;
+    }
+
+    .btn-diamond {
+      padding: 8px 18px;
+      border: 1px solid var(--accent-border);
+      background: var(--accent-soft);
+      color: var(--accent-ink);
+      font-family: 'IBM Plex Mono', ui-monospace, monospace;
+      font-size: 11px;
+      letter-spacing: .12em;
+      text-transform: uppercase;
+      cursor: pointer;
+      transition: background .18s var(--diamond-ease), color .18s var(--diamond-ease);
+    }
+    .btn-diamond:hover { background: var(--accent); color: var(--accent-text); }
+    .btn-ghost {
+      padding: 8px 16px;
+      border: 1px solid var(--line-strong);
+      background: transparent;
+      color: var(--muted);
+      font-family: 'IBM Plex Mono', ui-monospace, monospace;
+      font-size: 11px;
+      letter-spacing: .12em;
+      text-transform: uppercase;
+      cursor: pointer;
+    }
+    .btn-ghost:hover { color: var(--text); border-color: var(--accent-border); }
+
+    .review-empty {
+      padding: 48px 20px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <header class="network-topbar">
+    <div class="project-lockup">
+      <div class="project-index">D.I.A.M.O.N.D. / LOCAL NODE</div>
+      <div><strong>PROJECT D.I.A.M.O.N.D.</strong><span>DingTalk-Integrated Agent for Messaging, Orchestration &amp; Networked Delegation</span></div>
+    </div>
+    <div class="topbar-actions">
+      <a class="theme-link" href="/">看板 / DASHBOARD</a>
+      <a class="theme-link" href="/settings#appearanceTitle">设置 / SETTINGS</a>
+    </div>
+  </header>
+
+  <main class="review-main">
+    <div class="review-title">
+      <h2>待确认</h2>
+      <span>Review Queue</span>
+      <div class="review-tabs">
+        <button class="review-tab active" data-tab="pending">待处理</button>
+        <button class="review-tab" data-tab="resolved">已处理</button>
+      </div>
+    </div>
+    <p class="review-hint">这些回复没发出去。看过之后自己去钉钉回，回完点「已处理」把记录划掉。</p>
+
+    <div class="review-grid">
+      <aside class="review-side">
+        <div class="review-side-head">联系人</div>
+        <div id="reviewContacts"></div>
+      </aside>
+      <section class="review-main-panel">
+        <div class="review-head">
+          <span class="who" id="reviewWho">选择左边的联系人</span>
+          <div class="review-pager" id="reviewPager" hidden>
+            <button class="pager-btn" id="pagerPrev" title="上一条">‹</button>
+            <span class="pager-count" id="pagerCount">1 / 1</span>
+            <button class="pager-btn" id="pagerNext" title="下一条">›</button>
+          </div>
+          <div class="review-actions" id="reviewActions" hidden>
+            <button class="btn-diamond" id="reviewResolve">已处理</button>
+            <button class="btn-ghost" id="reviewDismiss">取消</button>
+          </div>
+        </div>
+        <div class="review-body" id="reviewBody">
+          <div class="review-empty">暂时没有待确认的消息</div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    const state = { items: [], current: null, tab: "pending", pendingCount: 0, index: 0 };
+    const $ = (id) => document.getElementById(id);
+
+    function escapeHtml(text) {
+      return String(text ?? "").replace(/[&<>"']/g, (ch) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[ch]));
+    }
+
+    async function loadList() {
+      const response = await fetch("/api/pending?status=" + state.tab, { cache: "no-store" });
+      const data = await response.json();
+      state.items = data.items || [];
+      // 待处理数用于角标：即便在「已处理」标签下也要知道有多少没看
+      state.pendingCount = (data.summary && data.summary.pending) || 0;
+      updateTabLabels();
+      // 当前选中的如果已经不在列表里了，清掉
+      if (state.current) {
+        const still = state.items.filter(
+          (item) => item.conversation_id === state.current.conversation_id
+        );
+        state.current = still.length
+          ? { conversation_id: state.current.conversation_id, items: still }
+          : null;
+      }
+      renderContacts();
+      if (state.current) renderDetail();
+      else renderEmpty();
+    }
+
+    function renderContacts() {
+      const box = $("reviewContacts");
+      const grouped = new Map();
+      state.items.forEach((item) => {
+        const key = item.conversation_id;
+        if (!grouped.has(key)) {
+          grouped.set(key, { label: item.contact_label, items: [] });
+        }
+        grouped.get(key).items.push(item);
+      });
+
+      box.innerHTML = "";
+      if (!grouped.size) {
+        box.innerHTML = '<div class="review-empty">暂时没有</div>';
+        return;
+      }
+
+      grouped.forEach((entry, conversationId) => {
+        const row = document.createElement("div");
+        row.className = "review-contact";
+        if (state.current && state.current.conversation_id === conversationId) {
+          row.classList.add("active");
+        }
+        row.innerHTML = `
+          <span class="label">${escapeHtml(entry.label)}</span>
+          <span class="badge">${entry.items.length}</span>
+        `;
+        row.addEventListener("click", () => {
+          state.current = { conversation_id: conversationId, items: entry.items };
+          state.index = 0;
+          renderContacts();
+          renderDetail();
+        });
+        box.append(row);
+      });
+    }
+
+    function renderEmpty() {
+      $("reviewWho").textContent = "选择左边的联系人";
+      $("reviewActions").hidden = true;
+      $("reviewBody").innerHTML =
+        '<div class="review-empty">暂时没有待确认的消息</div>';
+    }
+
+    function renderDetail() {
+      if (!state.current || !state.current.items.length) {
+        renderEmpty();
+        return;
+      }
+      // 轮播越界时回到有效范围（处理掉一条后列表会变短）
+      const total = state.current.items.length;
+      if (state.index >= total) state.index = 0;
+      if (state.index < 0) state.index = total - 1;
+
+      const item = state.current.items[state.index];
+      $("reviewWho").textContent = item.contact_label;
+
+      $("reviewPager").hidden = total <= 1;
+      $("pagerCount").textContent = `${state.index + 1} / ${total}`;
+      $("pagerPrev").disabled = total <= 1;
+      $("pagerNext").disabled = total <= 1;
+      // 已处理的历史只能看，不能再操作
+      $("reviewActions").hidden = state.tab !== "pending";
+
+      const stamp = state.tab === "pending"
+        ? ""
+        : `<div class="review-block">
+             <h4>处理结果</h4>
+             <p>${item.status === "resolved" ? "已处理" : "已取消"} · ${escapeHtml(item.resolved_at || "")}</p>
+           </div>`;
+
+      $("reviewBody").innerHTML = `${stamp}` + `
+        <div class="review-block">
+          <h4>对方说</h4>
+          <p>${escapeHtml(item.original_text || "（空）")}</p>
+        </div>
+        <div class="review-block warn">
+          <h4>为什么挂起</h4>
+          <p>${escapeHtml(item.reason || "（未记录）")}</p>
+        </div>
+        <div class="review-block draft">
+          <h4>它本来想这么回 · 参考用，不会发出去</h4>
+          <p>${escapeHtml(item.draft || "（空）")}</p>
+        </div>
+      `;
+    }
+
+    async function close(action) {
+      if (!state.current) return;
+      const item = state.current.items[0];
+      const tip = action === "resolve"
+        ? `标记「${item.contact_label}」这条为已处理？记录会从列表移走。`
+        : `取消「${item.contact_label}」这条？记录会从列表移走。`;
+      if (!confirm(tip)) return;
+
+      const response = await fetch(`/api/pending/${item.id}/${action}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const data = await response.json();
+      if (data.error) {
+        alert(data.error);
+        return;
+      }
+      // 处理完停在原位：loadList 会把这个人剩下的重新拉回来，
+      // 轮播 index 越界时 renderDetail 会自己收敛
+      await loadList();
+    }
+
+    $("pagerPrev").addEventListener("click", () => {
+      if (!state.current) return;
+      state.index = (state.index - 1 + state.current.items.length) % state.current.items.length;
+      renderDetail();
+    });
+    $("pagerNext").addEventListener("click", () => {
+      if (!state.current) return;
+      state.index = (state.index + 1) % state.current.items.length;
+      renderDetail();
+    });
+
+    $("reviewResolve").addEventListener("click", () => close("resolve"));
+    $("reviewDismiss").addEventListener("click", () => close("dismiss"));
+
+    function updateTabLabels() {
+      const tabs = document.querySelectorAll(".review-tab");
+      tabs.forEach((tab) => {
+        const kind = tab.dataset.tab;
+        if (kind === "pending") {
+          tab.textContent = state.pendingCount ? ("待处理 " + state.pendingCount) : "待处理";
+        }
+      });
+    }
+
+    function switchTab(tab) {
+      state.tab = tab;
+      state.current = null;
+      document.querySelectorAll(".review-tab").forEach((el) => {
+        el.classList.toggle("active", el.dataset.tab === tab);
+      });
+      // 切到已处理时，提示语也换一下
+      document.querySelector(".review-hint").textContent = tab === "resolved"
+        ? "处理过的记录留在这里，方便回溯。"
+        : "这些回复没发出去。看过之后自己去钉钉回，回完点「已处理」把记录划掉。";
+      loadList().then(() => {
+        if (state.items.length) {
+          state.current = {
+            conversation_id: state.items[0].conversation_id,
+            items: state.items.filter(
+              (item) => item.conversation_id === state.items[0].conversation_id
+            ),
+          };
+          renderContacts();
+          renderDetail();
+        } else {
+          renderEmpty();
+        }
+      });
+    }
+
+    document.querySelectorAll(".review-tab").forEach((el) => {
+      el.addEventListener("click", () => switchTab(el.dataset.tab));
+    });
+
+    (async () => {
+      await loadList();
+      // 默认选中第一个，打开就能看到内容
+      const params = new URLSearchParams(location.search);
+      const targetId = Number(params.get("id"));
+      let focus = targetId
+        ? state.items.find((item) => item.id === targetId)
+        : null;
+      if (!focus && state.items.length) focus = state.items[0];
+      if (focus) {
+        state.current = {
+          conversation_id: focus.conversation_id,
+          items: state.items.filter(
+            (item) => item.conversation_id === focus.conversation_id
+          ),
+        };
+        state.index = 0;
+        renderContacts();
+        renderDetail();
+      }
+      setInterval(loadList, 15000);
+    })();
+  </script>
+</body>
+</html>

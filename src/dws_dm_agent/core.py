@@ -10,6 +10,8 @@ import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, tzinfo
+
+from .pending import PendingMixin
 from pathlib import Path
 from typing import Any, Iterable, Mapping, NamedTuple, Sequence
 
@@ -416,7 +418,7 @@ class SecurityGate:
         return GateResult("pass", "eligible")
 
 
-class AuditStore:
+class AuditStore(PendingMixin):
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
@@ -561,6 +563,29 @@ class AuditStore:
                 revoked_at TEXT NOT NULL DEFAULT '',
                 revoke_reason TEXT NOT NULL DEFAULT ''
             );
+            CREATE TABLE IF NOT EXISTS pending_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                conversation_id TEXT NOT NULL,
+                contact_label TEXT NOT NULL,
+                source_type TEXT NOT NULL DEFAULT 'agent_uncertain',
+                source_ref TEXT NOT NULL DEFAULT '',
+                original_text TEXT NOT NULL DEFAULT '',
+                draft TEXT NOT NULL DEFAULT '',
+                reason TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at TEXT NOT NULL,
+                resolved_at TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_pending_status
+                ON pending_messages (status, created_at);
+            -- 服务运行状态：单行表，id 恒为 1。
+            -- 以前是 runtime.json，看板每 2 秒读、服务每 5 秒写，
+            -- Windows 上文件替换会撞读者；放这里就没有这个问题。
+            CREATE TABLE IF NOT EXISTS runtime_state (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                payload TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             """
         )
         migrations = {
@@ -590,9 +615,16 @@ class AuditStore:
             }
             for name, definition in columns.items():
                 if name not in names:
-                    self.connection.execute(
-                        f"ALTER TABLE {table} ADD COLUMN {definition}"
-                    )
+                    try:
+                        self.connection.execute(
+                            f"ALTER TABLE {table} ADD COLUMN {definition}"
+                        )
+                    except sqlite3.OperationalError as exc:
+                        # 「先查再加」两步之间有缝：两个进程同时启动会都看到
+                        # 缺列，后到的那个撞上 duplicate column name。列已经
+                        # 在了就是想要的结果，忽略；其他错误照常抛出。
+                        if "duplicate column name" not in str(exc).lower():
+                            raise
         self.connection.execute(
             """
             UPDATE outgoing
@@ -1685,3 +1717,34 @@ class AuditStore:
 
     # Kept for callers that still read audit databases created by older releases.
     codex_run_counts_since = agent_run_counts_since
+
+    # --- 运行时状态（单行表）---
+
+    def save_runtime_state(self, payload: str, updated_at: str) -> None:
+        """写入运行状态。
+
+        并发时有多个会话同时更新，后写的覆盖先写的——这正是需要的效果：
+        看板看到的永远是最新一份完整状态，不会读到写了一半的内容。
+        """
+        self.connection.execute(
+            """
+            INSERT INTO runtime_state (id, payload, updated_at)
+            VALUES (1, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                payload = excluded.payload,
+                updated_at = excluded.updated_at
+            """,
+            (payload, updated_at),
+        )
+        self.connection.commit()
+
+    def load_runtime_state(self) -> str | None:
+        """读运行状态；还没有写入过时返回 None。"""
+        row = self.connection.execute(
+            "SELECT payload FROM runtime_state WHERE id = 1"
+        ).fetchone()
+        return row["payload"] if row else None
+
+    def clear_runtime_state(self) -> None:
+        self.connection.execute("DELETE FROM runtime_state WHERE id = 1")
+        self.connection.commit()

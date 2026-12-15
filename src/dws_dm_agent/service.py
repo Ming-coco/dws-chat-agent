@@ -439,7 +439,6 @@ class AgentService:
         self.stop_event = asyncio.Event()
         self.capacity = int(settings.raw.get("max_parallel_conversations", 2))
         self.global_slots = asyncio.Semaphore(self.capacity)
-        self.runtime_path = settings.state_dir / "runtime.json"
         self.runtime_states: dict[str, dict[str, Any]] = {}
         self.streaming_card_send_uuids: dict[str, str] = {}
         # Ponytail ceiling: this lock only covers idle-check/config-swap/enqueue;
@@ -447,8 +446,7 @@ class AgentService:
         self.configuration_lock = threading.RLock()
         self.dashboard = DashboardServer(
             settings.state_dir / "audit.sqlite3",
-            self.runtime_path,
-            WEB_DIR / "dashboard.html",
+            WEB_DIR / "diamond-preview.html",
             {item.identity: item.display_name for item in settings.targets},
             settings.timezone,
             config_store=AgentConfigStore(
@@ -492,9 +490,20 @@ class AgentService:
             ),
             sandbox_status=self._sandbox_status,
             sandbox_refresh=self._refresh_sandboxes,
+            pending_handler=self._pending_handler(),
             host=getattr(settings, "dashboard_host", "127.0.0.1"),
             port=getattr(settings, "dashboard_port", 8765),
         )
+
+    def _pending_handler(self):
+        """把待审核的接口组装好交给管理面板。
+
+        只做两件事：列出挂起的记录、把它们关掉。回复本身由人在钉钉里完成，
+        所以这里不需要模型、不需要发送能力——这也是它够快的原因。
+        """
+        from .pending_http import make_handler
+
+        return make_handler(database=self.settings.state_dir / "audit.sqlite3")
 
     def _list_projects(self) -> list[str]:
         """workspace_root 下的一层目录，作为联系人项目下拉的候选。"""
@@ -558,12 +567,22 @@ class AgentService:
 
     def close(self) -> None:
         self.dashboard.stop()
-        self.runtime_path.unlink(missing_ok=True)
+        # 运行状态行只在服务活着时有意义，退出时一并清掉
+        try:
+            self.store.clear_runtime_state()
+        except Exception:  # noqa: BLE001
+            pass
         self.store.close()
 
     async def run(self) -> None:
         self.settings.state_dir.mkdir(parents=True, exist_ok=True)
         self.settings.worktree_root.mkdir(parents=True, exist_ok=True)
+        # 上次异常退出可能留下临时文件；正常路径下 os.replace 已经把它们换掉了。
+        for leftover in self.settings.state_dir.glob("runtime.*tmp"):
+            try:
+                leftover.unlink()
+            except OSError:
+                pass
         # 历史数据按保留期回收。启动时清一次就够：
         # 这些只在排查时读，运行期间不需要频繁回收。
         retention = self.settings.history_retention_days
@@ -1238,14 +1257,15 @@ class AgentService:
                 self.runtime_states.values(), key=lambda item: item["startedAt"]
             ),
         }
-        temporary = self.runtime_path.with_suffix(".tmp")
+        # 写进数据库而不是文件：以前是 runtime.json，看板每 2 秒读一次、
+        # 这里每 5 秒写一次，Windows 上文件替换撞上读者就报 WinError 5，
+        # 并发处理时尤其容易。表里只有一行，UPSERT 天然原子。
         try:
-            temporary.write_text(
+            self.store.save_runtime_state(
                 json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
-                encoding="utf-8",
+                payload["heartbeatAt"],
             )
-            os.replace(temporary, self.runtime_path)
-        except OSError as exc:
+        except Exception as exc:  # noqa: BLE001 看板状态写不进去不该影响处理
             LOG.warning("runtime snapshot failed error=%s", exc)
 
     def _set_runtime(
@@ -2062,27 +2082,24 @@ class AgentService:
             # I'll read the issue first. 就结束），那不能发出去。
             problem = reply_problem(result.reply)
             if problem == "uncertain_claim":
-                # 回复里向对方索要权限、信息或让他做决定。整条擦掉换成固定
-                # 话术对对方很不礼貌——他问问题，得到的是一句「我去问问」，
-                # 而且不知道问的是谁。改成保留原回复，只在结尾追加一行标注，
-                # 说清哪一点确实定不了。判断权交给小弈，对方仍能拿到能确定
-                # 的那部分答案。
+                # 回复里承认自己定不了。以前是照发再加一行标注，但对方面对
+                # 一句「我还不能确定」依然没有答案。改成不发：存进待审核，
+                # 由小弈在管理中心跟模型把事聊清楚，再决定发什么，或者干脆
+                # 线下自己处理。对方那边保持安静，比收到半句话好。
                 LOG.info(
-                    "asking back annotated contact=%s chars=%d",
+                    "hold for review contact=%s chars=%d",
                     batch[0].contact.alias,
                     len(result.reply),
                 )
                 if trace is not None:
                     trace.guard(
                         "uncertain_claim",
-                        blocked=False,
+                        blocked=True,
                         content=result.reply,
-                        extra={"chars": len(result.reply), "action": "annotate"},
+                        extra={"chars": len(result.reply), "action": "hold"},
                     )
-                body = result.reply.rstrip()
-                if NEEDS_APPROVAL_MARK not in body:
-                    result.reply = f"{body}\n\n{NEEDS_APPROVAL_MARK}"
-                problem = ""
+                self._hold_for_review(batch, result, trace)
+                return
             if problem:
                 LOG.warning(
                     "rejected reply contact=%s reason=%s chars=%d",
@@ -2342,6 +2359,66 @@ class AgentService:
             request_preview=self._request_preview(batch),
             trace_id=batch[0].trace_id,
         )
+
+    def _hold_for_review(
+        self,
+        batch: Sequence[IncomingEvent],
+        result: AgentResult,
+        trace: "RunTrace | None" = None,
+    ) -> None:
+        """把这条回复挂起等小弈定夺，不发出去。
+
+        存进待审核之后在管理中心能看到完整上下文、跟模型把事聊清楚，
+        再由人决定发什么或者线下自己处理。对方那边保持安静。
+        """
+        contact = batch[0].contact
+        conversation_id = batch[0].conversation_id
+        original = "\n".join(item.content for item in batch if item.content)
+        try:
+            pending_id = self.store.add_pending(
+                conversation_id=conversation_id,
+                contact_label=contact.alias,
+                original_text=original,
+                draft=result.reply,
+                reason="回复里承认了自己定不了，需要人来定",
+                source_ref=trace.trace_id if trace is not None else "",
+            )
+            LOG.info(
+                "pending created id=%s contact=%s",
+                pending_id,
+                contact.alias,
+            )
+        except Exception as error:  # noqa: BLE001 存不下也不能把整轮带崩
+            LOG.warning("failed to hold for review: %s", error)
+            pending_id = 0
+
+        self._record_agent_result(batch, result, status="pending_review")
+        self.store.update_event_status(
+            (item.message_id for item in batch), "skipped", "pending_review"
+        )
+        if trace is not None:
+            trace.mark(
+                "等待确认",
+                ok=True,
+                content=(
+                    f"这条回复需要小弈定夺，已挂起（#{pending_id}），未发送给 {contact.alias}"
+                ),
+            )
+            trace.set_outcome("skipped", "pending_review")
+        if pending_id:
+            self._notify_pending(pending_id, contact.alias, result.reply)
+
+    def _notify_pending(self, pending_id: int, label: str, draft: str) -> None:
+        """在电脑上弹一条通知，点开直接进管理中心。
+
+        通知失败不能影响主流程——它只是提醒，不该让挂起本身失败。
+        """
+        try:
+            from .notify import notify_pending
+
+            notify_pending(pending_id, label, draft)
+        except Exception as error:  # noqa: BLE001
+            LOG.warning("desktop notification failed: %s", error)
 
     async def _finish_silent(
         self,
