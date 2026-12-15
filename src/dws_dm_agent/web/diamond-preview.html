@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Oxanium:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
   <link rel="icon" href="/diamond-favicon.svg?v=3" type="image/svg+xml">
-  <link rel="stylesheet" href="/diamond-preview.css?v=9">
+  <link rel="stylesheet" href="/diamond-preview.css?v=11">
   <script src="/theme.js"></script>
 </head>
 <body>
@@ -34,6 +34,7 @@
         <div><strong>PROJECT D.I.A.M.O.N.D.</strong><span>DingTalk-Integrated Agent for Messaging, Orchestration &amp; Networked Delegation</span></div>
       </div>
       <div class="topbar-actions">
+        <a class="theme-link" id="reviewLink" href="/pending">待确认 / REVIEW<span id="reviewBadge" class="review-badge" hidden></span></a>
         <a class="theme-link" href="/settings#appearanceTitle">设置 / SETTINGS</a>
         <div class="service-state"><span id="pulse" class="pulse"></span><span id="serviceText">正在连接本地代理…</span></div>
       </div>
@@ -183,6 +184,22 @@
        ["FAILURES", "今日失败", data.summary.errorsToday, "danger"]].forEach(([code, label, value, cls], index) => {
         const card = node("div", `metric ${cls}`); card.append(node("i", "", String(index + 1).padStart(2, "0")), node("span", "", code), node("strong", "", value), node("small", "", label)); box.append(card);
       });
+    }
+
+    /**
+     * 顶栏「待确认」后面的未处理数。数量为 0 时不显示，
+     * 免得平时也挂个 0 在那儿看着像有东西。
+     */
+    function renderReviewBadge(data) {
+      const badge = document.getElementById("reviewBadge");
+      if (!badge) return;
+      const count = Number(data?.summary?.pendingReview || 0);
+      if (count > 0) {
+        badge.textContent = String(count);
+        badge.hidden = false;
+      } else {
+        badge.hidden = true;
+      }
     }
 
     function renderActive(items) {
@@ -446,7 +463,7 @@
         } else if (stage.dataset.networkState !== "booting") {
           stage.dataset.networkState = healthy ? "ready" : "stale";
         }
-        renderTopology(snapshot, healthy); renderMetrics(snapshot); renderActive(snapshot.active); renderQueue(snapshot.queue); populateFilters(snapshot); renderRecent();
+        renderTopology(snapshot, healthy); renderMetrics(snapshot); renderReviewBadge(snapshot); renderActive(snapshot.active); renderQueue(snapshot.queue); populateFilters(snapshot); renderRecent();
         document.getElementById("updated").textContent = `SYNC / ${time(snapshot.generatedAt)}`;
       } catch (error) {
         document.getElementById("pulse").classList.remove("live"); document.getElementById("serviceText").textContent = "NETWORK UNAVAILABLE";

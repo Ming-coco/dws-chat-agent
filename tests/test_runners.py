@@ -1191,7 +1191,7 @@ class AgentConfigStoreTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             AgentRuntimeTests()._runtime(root, "codex")
-            html = root / "dashboard.html"
+            html = root / "diamond-preview.html"
             html.write_text("<!doctype html><title>test</title>", encoding="utf-8")
             settings_html = root / "settings.html"
             settings_html.write_text(

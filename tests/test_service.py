@@ -1728,7 +1728,8 @@ class DashboardTests(unittest.TestCase):
 
     def test_dashboard_uses_semantic_status_colors(self) -> None:
         root = Path(__file__).parents[1] / "src" / "dws_dm_agent" / "web"
-        dashboard = (root / "dashboard.html").read_text(encoding="utf-8")
+        # 只剩钻石版首页了，旧看板已删；断言跟着看现在实际在用的那个
+        dashboard = (root / "diamond-preview.html").read_text(encoding="utf-8")
         theme = (root / "theme.js").read_text(encoding="utf-8")
 
         for mapping in (
@@ -1829,7 +1830,7 @@ class DashboardTests(unittest.TestCase):
             dashboard = DashboardServer(
                 root / "audit.sqlite3",
                 runtime,
-                root / "dashboard.html",
+                root / "diamond-preview.html",
                 {CONTACT.user_id: CONTACT.display_name},
                 TZ,
             )
