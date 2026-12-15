@@ -10,6 +10,8 @@ import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, tzinfo
+
+from .pending import PendingMixin
 from pathlib import Path
 from typing import Any, Iterable, Mapping, NamedTuple, Sequence
 
@@ -416,7 +418,7 @@ class SecurityGate:
         return GateResult("pass", "eligible")
 
 
-class AuditStore:
+class AuditStore(PendingMixin):
     def __init__(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.path = path
@@ -561,6 +563,21 @@ class AuditStore:
                 revoked_at TEXT NOT NULL DEFAULT '',
                 revoke_reason TEXT NOT NULL DEFAULT ''
             );
+            CREATE TABLE IF NOT EXISTS pending_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                conversation_id TEXT NOT NULL,
+                contact_label TEXT NOT NULL,
+                source_type TEXT NOT NULL DEFAULT 'agent_uncertain',
+                source_ref TEXT NOT NULL DEFAULT '',
+                original_text TEXT NOT NULL DEFAULT '',
+                draft TEXT NOT NULL DEFAULT '',
+                reason TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at TEXT NOT NULL,
+                resolved_at TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_pending_status
+                ON pending_messages (status, created_at);
             """
         )
         migrations = {

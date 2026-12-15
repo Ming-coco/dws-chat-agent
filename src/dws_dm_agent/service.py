@@ -448,7 +448,7 @@ class AgentService:
         self.dashboard = DashboardServer(
             settings.state_dir / "audit.sqlite3",
             self.runtime_path,
-            WEB_DIR / "dashboard.html",
+            WEB_DIR / "diamond-preview.html",
             {item.identity: item.display_name for item in settings.targets},
             settings.timezone,
             config_store=AgentConfigStore(
@@ -492,9 +492,20 @@ class AgentService:
             ),
             sandbox_status=self._sandbox_status,
             sandbox_refresh=self._refresh_sandboxes,
+            pending_handler=self._pending_handler(),
             host=getattr(settings, "dashboard_host", "127.0.0.1"),
             port=getattr(settings, "dashboard_port", 8765),
         )
+
+    def _pending_handler(self):
+        """把待审核的接口组装好交给管理面板。
+
+        只做两件事：列出挂起的记录、把它们关掉。回复本身由人在钉钉里完成，
+        所以这里不需要模型、不需要发送能力——这也是它够快的原因。
+        """
+        from .pending_http import make_handler
+
+        return make_handler(database=self.settings.state_dir / "audit.sqlite3")
 
     def _list_projects(self) -> list[str]:
         """workspace_root 下的一层目录，作为联系人项目下拉的候选。"""
@@ -2062,27 +2073,24 @@ class AgentService:
             # I'll read the issue first. 就结束），那不能发出去。
             problem = reply_problem(result.reply)
             if problem == "uncertain_claim":
-                # 回复里向对方索要权限、信息或让他做决定。整条擦掉换成固定
-                # 话术对对方很不礼貌——他问问题，得到的是一句「我去问问」，
-                # 而且不知道问的是谁。改成保留原回复，只在结尾追加一行标注，
-                # 说清哪一点确实定不了。判断权交给小弈，对方仍能拿到能确定
-                # 的那部分答案。
+                # 回复里承认自己定不了。以前是照发再加一行标注，但对方面对
+                # 一句「我还不能确定」依然没有答案。改成不发：存进待审核，
+                # 由小弈在管理中心跟模型把事聊清楚，再决定发什么，或者干脆
+                # 线下自己处理。对方那边保持安静，比收到半句话好。
                 LOG.info(
-                    "asking back annotated contact=%s chars=%d",
+                    "hold for review contact=%s chars=%d",
                     batch[0].contact.alias,
                     len(result.reply),
                 )
                 if trace is not None:
                     trace.guard(
                         "uncertain_claim",
-                        blocked=False,
+                        blocked=True,
                         content=result.reply,
-                        extra={"chars": len(result.reply), "action": "annotate"},
+                        extra={"chars": len(result.reply), "action": "hold"},
                     )
-                body = result.reply.rstrip()
-                if NEEDS_APPROVAL_MARK not in body:
-                    result.reply = f"{body}\n\n{NEEDS_APPROVAL_MARK}"
-                problem = ""
+                self._hold_for_review(batch, result, trace)
+                return
             if problem:
                 LOG.warning(
                     "rejected reply contact=%s reason=%s chars=%d",
@@ -2342,6 +2350,66 @@ class AgentService:
             request_preview=self._request_preview(batch),
             trace_id=batch[0].trace_id,
         )
+
+    def _hold_for_review(
+        self,
+        batch: Sequence[IncomingEvent],
+        result: AgentResult,
+        trace: "RunTrace | None" = None,
+    ) -> None:
+        """把这条回复挂起等小弈定夺，不发出去。
+
+        存进待审核之后在管理中心能看到完整上下文、跟模型把事聊清楚，
+        再由人决定发什么或者线下自己处理。对方那边保持安静。
+        """
+        contact = batch[0].contact
+        conversation_id = batch[0].conversation_id
+        original = "\n".join(item.content for item in batch if item.content)
+        try:
+            pending_id = self.store.add_pending(
+                conversation_id=conversation_id,
+                contact_label=contact.alias,
+                original_text=original,
+                draft=result.reply,
+                reason="回复里承认了自己定不了，需要人来定",
+                source_ref=trace.trace_id if trace is not None else "",
+            )
+            LOG.info(
+                "pending created id=%s contact=%s",
+                pending_id,
+                contact.alias,
+            )
+        except Exception as error:  # noqa: BLE001 存不下也不能把整轮带崩
+            LOG.warning("failed to hold for review: %s", error)
+            pending_id = 0
+
+        self._record_agent_result(batch, result, status="pending_review")
+        self.store.update_event_status(
+            (item.message_id for item in batch), "skipped", "pending_review"
+        )
+        if trace is not None:
+            trace.mark(
+                "等待确认",
+                ok=True,
+                content=(
+                    f"这条回复需要小弈定夺，已挂起（#{pending_id}），未发送给 {contact.alias}"
+                ),
+            )
+            trace.set_outcome("skipped", "pending_review")
+        if pending_id:
+            self._notify_pending(pending_id, contact.alias, result.reply)
+
+    def _notify_pending(self, pending_id: int, label: str, draft: str) -> None:
+        """在电脑上弹一条通知，点开直接进管理中心。
+
+        通知失败不能影响主流程——它只是提醒，不该让挂起本身失败。
+        """
+        try:
+            from .notify import notify_pending
+
+            notify_pending(pending_id, label, draft)
+        except Exception as error:  # noqa: BLE001
+            LOG.warning("desktop notification failed: %s", error)
 
     async def _finish_silent(
         self,
