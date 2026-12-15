@@ -439,7 +439,6 @@ class AgentService:
         self.stop_event = asyncio.Event()
         self.capacity = int(settings.raw.get("max_parallel_conversations", 2))
         self.global_slots = asyncio.Semaphore(self.capacity)
-        self.runtime_path = settings.state_dir / "runtime.json"
         self.runtime_states: dict[str, dict[str, Any]] = {}
         self.streaming_card_send_uuids: dict[str, str] = {}
         # Ponytail ceiling: this lock only covers idle-check/config-swap/enqueue;
@@ -447,7 +446,6 @@ class AgentService:
         self.configuration_lock = threading.RLock()
         self.dashboard = DashboardServer(
             settings.state_dir / "audit.sqlite3",
-            self.runtime_path,
             WEB_DIR / "diamond-preview.html",
             {item.identity: item.display_name for item in settings.targets},
             settings.timezone,
@@ -569,12 +567,22 @@ class AgentService:
 
     def close(self) -> None:
         self.dashboard.stop()
-        self.runtime_path.unlink(missing_ok=True)
+        # 运行状态行只在服务活着时有意义，退出时一并清掉
+        try:
+            self.store.clear_runtime_state()
+        except Exception:  # noqa: BLE001
+            pass
         self.store.close()
 
     async def run(self) -> None:
         self.settings.state_dir.mkdir(parents=True, exist_ok=True)
         self.settings.worktree_root.mkdir(parents=True, exist_ok=True)
+        # 上次异常退出可能留下临时文件；正常路径下 os.replace 已经把它们换掉了。
+        for leftover in self.settings.state_dir.glob("runtime.*tmp"):
+            try:
+                leftover.unlink()
+            except OSError:
+                pass
         # 历史数据按保留期回收。启动时清一次就够：
         # 这些只在排查时读，运行期间不需要频繁回收。
         retention = self.settings.history_retention_days
@@ -1249,14 +1257,15 @@ class AgentService:
                 self.runtime_states.values(), key=lambda item: item["startedAt"]
             ),
         }
-        temporary = self.runtime_path.with_suffix(".tmp")
+        # 写进数据库而不是文件：以前是 runtime.json，看板每 2 秒读一次、
+        # 这里每 5 秒写一次，Windows 上文件替换撞上读者就报 WinError 5，
+        # 并发处理时尤其容易。表里只有一行，UPSERT 天然原子。
         try:
-            temporary.write_text(
+            self.store.save_runtime_state(
                 json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
-                encoding="utf-8",
+                payload["heartbeatAt"],
             )
-            os.replace(temporary, self.runtime_path)
-        except OSError as exc:
+        except Exception as exc:  # noqa: BLE001 看板状态写不进去不该影响处理
             LOG.warning("runtime snapshot failed error=%s", exc)
 
     def _set_runtime(

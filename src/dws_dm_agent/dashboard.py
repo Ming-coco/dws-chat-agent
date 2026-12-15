@@ -878,7 +878,6 @@ class DashboardServer:
     def __init__(
         self,
         database: Path,
-        runtime_state: Path,
         html: Path,
         contacts: Mapping[str, str],
         timezone: tzinfo,
@@ -900,7 +899,6 @@ class DashboardServer:
         # 待审核消息的接口处理器；为 None 时相关路由返回 404
         self.pending_handler = pending_handler
         self.database = database.resolve()
-        self.runtime_state = runtime_state.resolve()
         self.html = html.resolve()
         self.settings_html = self.html.with_name("settings.html")
         # 待确认页面，和看板同一目录
@@ -1445,10 +1443,26 @@ class DashboardServer:
         }
 
     def _runtime(self) -> dict[str, Any]:
+        """从数据库读运行状态。
+
+        以前读 runtime.json，但服务在写、看板在读，Windows 上替换文件会
+        被读句柄挡住；放进 audit.sqlite3 的单行表后就没有这个竞争了。
+        """
         try:
-            value = json.loads(self.runtime_state.read_text(encoding="utf-8"))
+            connection = sqlite3.connect(
+                f"file:{self.database}?mode=ro", uri=True, timeout=5
+            )
+            try:
+                row = connection.execute(
+                    "SELECT payload FROM runtime_state WHERE id = 1"
+                ).fetchone()
+            finally:
+                connection.close()
+            if not row:
+                return {}
+            value = json.loads(row[0])
             return value if isinstance(value, dict) else {}
-        except (OSError, json.JSONDecodeError):
+        except Exception:  # noqa: BLE001 读不到就当没有运行中任务
             return {}
 
     def _queued(

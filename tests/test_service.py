@@ -1786,9 +1786,8 @@ class DashboardTests(unittest.TestCase):
                 codex_exit_code=0,
                 request_preview="检查测试环境",
             )
-            store.close()
-            runtime = root / "runtime.json"
-            runtime.write_text(
+            # 运行状态现在存在库里，不再写 runtime.json
+            store.save_runtime_state(
                 json.dumps(
                     {
                         "pid": 123,
@@ -1825,11 +1824,11 @@ class DashboardTests(unittest.TestCase):
                         ],
                     }
                 ),
-                encoding="utf-8",
+                "2026-07-20T10:00:05+08:00",
             )
+            store.close()
             dashboard = DashboardServer(
                 root / "audit.sqlite3",
-                runtime,
                 root / "diamond-preview.html",
                 {CONTACT.user_id: CONTACT.display_name},
                 TZ,

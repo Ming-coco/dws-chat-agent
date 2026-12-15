@@ -1212,7 +1212,6 @@ class AgentConfigStoreTests(unittest.TestCase):
             store = AgentConfigStore(root / "config.json", root)
             server = DashboardServer(
                 root / "audit.sqlite3",
-                root / "runtime.json",
                 html,
                 {},
                 timezone.utc,
