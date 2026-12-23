@@ -294,7 +294,7 @@ class GroupTests(unittest.TestCase):
     def test_describe_group_lists_projects_and_total(self) -> None:
         projects = [
             {
-                "path_with_namespace": "xk/project/cqrcb/zhike-cust-backend-cqrcb",
+                "path_with_namespace": "group/demo/backend-service",
                 "default_branch": "dev",
                 "last_activity_at": "2026-11-04T22:26:00.000+08:00",
             }
@@ -310,7 +310,7 @@ class GroupTests(unittest.TestCase):
         self.assertIn("xk/project", text)
         self.assertIn("子群组（1）", text)
         self.assertIn("直属项目（共 24", text)
-        self.assertIn("xk/project/cqrcb/zhike-cust-backend-cqrcb", text)
+        self.assertIn("group/demo/backend-service", text)
         self.assertIn("含子群组合计项目：426", text)
         self.assertIn("2026-11-04 22:26", text)
 

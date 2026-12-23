@@ -95,7 +95,7 @@ _GROUP_REMINDER = (
 )
 
 _CONSOLE_REMINDER = (
-    "这是{{self_name}}本人的控制台群，不是对外接待：提问的人就是{{self_name}}自己，"
+    "这是{{self_alias}}本人的控制台群，不是对外接待：提问的人就是{{self_alias}}自己，"
     "他把这里当成命令行在用。直接给结果、结论和下一步，不要称呼、不要客套、"
     "不要解释你是什么身份，也不要写「已收到」「我帮你」这类过渡句。"
     "有多步动作时把做了什么、结果如何简短列出。"
@@ -361,6 +361,11 @@ class AgentResult:
     error: str = ""
     # 模型显式调用 no_reply 后的成功终态：不发消息、不进 fallback。
     silent: bool = False
+    # 模型调用 hold_for_review 把这条挂起等人定夺：同样不发消息，
+    # 但要进待确认队列，而不是当作「无话可说」丢掉。
+    held: bool = False
+    hold_reason: str = ""
+    hold_draft: str = ""
 
     @property
     def outcome(self) -> str:
@@ -369,6 +374,8 @@ class AgentResult:
             return "interrupted"
         if self.escalated:
             return "escalate"
+        if self.held:
+            return "held"
         if self.silent:
             return "silent"
         if self.reply is not None:
@@ -2056,6 +2063,10 @@ class AgentService:
                     content="模型判断无需回复，本次处理正常结束",
                 )
                 trace.set_outcome("silent", "silent")
+            if result.held:
+                # 模型主动挂起：不发消息，写进待确认队列并弹通知
+                await self._hold_for_review_result(batch, result, trace)
+                return
             if result.silent:
                 # 模型显式选择沉默：成功终态，不触发兜底回复、不写发送队列。
                 await self._finish_silent(batch, result)
@@ -2289,6 +2300,7 @@ class AgentService:
                 "contact_name": batch[0].contact.display_name,
                 "contact_alias": batch[0].contact.alias,
                 "self_name": self.settings.self_name,
+                "self_alias": getattr(self.settings, "self_alias", "") or self.settings.self_name,
             },
         ) or "正在处理。"
         try:
@@ -2365,22 +2377,30 @@ class AgentService:
         batch: Sequence[IncomingEvent],
         result: AgentResult,
         trace: "RunTrace | None" = None,
+        *,
+        draft: str | None = None,
+        reason: str | None = None,
     ) -> None:
-        """把这条回复挂起等小弈定夺，不发出去。
+        """把这条挂起等小弈定夺，不发出去。
 
-        存进待审核之后在管理中心能看到完整上下文、跟模型把事聊清楚，
-        再由人决定发什么或者线下自己处理。对方那边保持安静。
+        两个入口共用：一是回复里承认自己定不了（草稿就是那段回复），
+        二是模型主动调用 hold_for_review（草稿和原因由它自己给）。
+
+        存进待审核之后在管理中心能看到完整上下文，由人决定发什么或者
+        线下自己处理。对方那边保持安静。
         """
         contact = batch[0].contact
         conversation_id = batch[0].conversation_id
         original = "\n".join(item.content for item in batch if item.content)
+        final_draft = draft if draft is not None else (result.reply or "")
+        final_reason = reason or "回复里承认了自己定不了，需要人来定"
         try:
             pending_id = self.store.add_pending(
                 conversation_id=conversation_id,
                 contact_label=contact.alias,
                 original_text=original,
-                draft=result.reply,
-                reason="回复里承认了自己定不了，需要人来定",
+                draft=final_draft,
+                reason=final_reason,
                 source_ref=trace.trace_id if trace is not None else "",
             )
             LOG.info(
@@ -2406,7 +2426,22 @@ class AgentService:
             )
             trace.set_outcome("skipped", "pending_review")
         if pending_id:
-            self._notify_pending(pending_id, contact.alias, result.reply)
+            self._notify_pending(pending_id, contact.alias, final_draft)
+
+    async def _hold_for_review_result(
+        self,
+        batch: Sequence[IncomingEvent],
+        result: AgentResult,
+        trace: "RunTrace | None" = None,
+    ) -> None:
+        """模型主动挂起时的入口：用工具给的原因和草稿落库。"""
+        self._hold_for_review(
+            batch,
+            result,
+            trace,
+            draft=result.hold_draft,
+            reason=result.hold_reason or "模型判断这条需要人来定",
+        )
 
     def _notify_pending(self, pending_id: int, label: str, draft: str) -> None:
         """在电脑上弹一条通知，点开直接进管理中心。
@@ -2610,7 +2645,7 @@ class AgentService:
             "conversation_kind": "群聊" if contact.is_group else "单聊",
             "group_reminder": _GROUP_REMINDER if contact.is_group else "",
             "console_reminder": (
-                _CONSOLE_REMINDER.replace("{{self_name}}", self.settings.self_name)
+                _CONSOLE_REMINDER.replace("{{self_name}}", self.settings.self_alias)
                 if getattr(contact, "console", False)
                 or getattr(contact, "self_mention", False)
                 else ""
@@ -2882,6 +2917,7 @@ class AgentService:
                             "contact_name": batch[0].contact.display_name,
                             "contact_alias": batch[0].contact.alias,
                             "self_name": self.settings.self_name,
+                "self_alias": getattr(self.settings, "self_alias", "") or self.settings.self_name,
                             "conversation_kind": (
                                 "群聊" if batch[0].contact.is_group else "单聊"
                             ),
@@ -2933,6 +2969,23 @@ class AgentService:
                     started_at,
                     datetime.now(self.settings.timezone),
                     silent=True,
+                    consumed_supplements=sorted(
+                        consumed.values(), key=lambda item: item.created_at
+                    ),
+                )
+            if getattr(session, "held", False):
+                # 模型主动挂起：不发消息，交给服务层写待确认队列
+                session_dir_keep = False
+                return AgentResult(
+                    session_id,
+                    None,
+                    session.exit_code if session.exit_code is not None else 0,
+                    started_at,
+                    datetime.now(self.settings.timezone),
+                    silent=True,
+                    held=True,
+                    hold_reason=getattr(session, "hold_reason", ""),
+                    hold_draft=getattr(session, "hold_draft", ""),
                     consumed_supplements=sorted(
                         consumed.values(), key=lambda item: item.created_at
                     ),

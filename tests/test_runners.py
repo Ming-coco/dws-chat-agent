@@ -210,7 +210,7 @@ class AgentRuntimeTests(unittest.TestCase):
                 "read,grep,find,ls,escalate,jira_issue,"
                 "gitlab_project,gitlab_pipeline,gitlab_group,browser_run,"
                 "e2e_run,e2e_discover,e2e_list_configs,"
-                "no_reply,task_record,task_lookup",
+                "no_reply,hold_for_review,task_record,task_lookup",
                 pi_front.argv,
             )
             self.assertNotIn("read,grep,find,ls", pi_worker.argv)
@@ -224,7 +224,7 @@ class AgentRuntimeTests(unittest.TestCase):
             self.assertIn(
                 "escalate,jira_issue,gitlab_project,gitlab_pipeline,"
                 "gitlab_group,browser_run,e2e_run,e2e_discover,e2e_list_configs,"
-                "no_reply,task_record,task_lookup",
+                "no_reply,hold_for_review,task_record,task_lookup",
                 pi_front.argv,
             )
             self.assertNotIn("read,grep,find,ls", pi_front.argv)
@@ -858,7 +858,7 @@ class PiDwsToolsMountTests(unittest.TestCase):
                 "read,grep,find,ls,escalate,jira_issue,"
                 "gitlab_project,gitlab_pipeline,gitlab_group,browser_run,"
                 "e2e_run,e2e_discover,e2e_list_configs,"
-                "no_reply,task_record,task_lookup",
+                "no_reply,hold_for_review,task_record,task_lookup",
                 front.argv,
             )
             self.assertNotIn("--tools", worker.argv)

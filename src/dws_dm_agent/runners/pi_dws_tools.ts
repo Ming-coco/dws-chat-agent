@@ -78,6 +78,45 @@ const noReply = defineTool({
 	},
 });
 
+const holdForReview = defineTool({
+	name: "hold_for_review",
+	label: "Hold for review",
+	description:
+		"End this run by parking the reply for a human to review. Call it when the " +
+		"answer depends on something only the operator knows, would change someone " +
+		"else's environment, needs a permission, or requires choosing between options " +
+		"— anything you cannot settle on your own. The contact receives nothing; the " +
+		"operator is notified and decides what to send. Pass why it needs review; " +
+		"that text is shown to the operator, never to the contact.",
+	parameters: Type.Object(
+		{
+			reason: Type.String({
+				description:
+					"Short explanation of what you could not decide, for the operator.",
+			}),
+			draft: Type.Optional(
+				Type.String({
+					description:
+						"What you would have replied if you were sure. The operator may start from it.",
+				}),
+			),
+		},
+		{ additionalProperties: false },
+	),
+	async execute({ reason, draft }) {
+		return {
+			content: [
+				{
+					type: "text" as const,
+					text: "已挂起等待确认，本次不发送消息。",
+				},
+			],
+			details: { hold: true, reason: reason ?? "", draft: draft ?? "" },
+			terminate: true,
+		};
+	},
+});
+
 const taskRecord = defineTool({
 	name: "task_record",
 	label: "Record task",
@@ -184,6 +223,7 @@ const taskLookup = defineTool({
 
 export default function (pi: ExtensionAPI) {
 	pi.registerTool(noReply);
+	pi.registerTool(holdForReview);
 	pi.registerTool(taskRecord);
 	pi.registerTool(taskLookup);
 }

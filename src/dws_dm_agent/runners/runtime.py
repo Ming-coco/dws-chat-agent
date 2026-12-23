@@ -5,6 +5,7 @@ import base64
 import json
 import logging
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -208,6 +209,10 @@ class AgentSession:
         self._final_text = ""
         self._escalated = False
         self._silent = False
+        # 挂起等确认：置位后整轮不产出正文，由服务层写进待确认队列
+        self._held = False
+        self._hold_reason = ""
+        self._hold_draft = ""
         self._progress: list[str] = []
         self._stream_text = ""
         self._codex_item_phases: dict[str, str] = {}
@@ -417,6 +422,8 @@ class AgentSession:
         if self._escalated:
             return ""
         # no_reply 是显式控制动作：捕获后不再有任何路径能把正文当回复交付。
+        if self._held:
+            raise ValueError("agent held the reply for review")
         if self._silent:
             raise ValueError("agent chose silence")
         # 只把真正的最终 assistant 消息当回复；thinking/progress 流文本不参与回退，
@@ -739,6 +746,11 @@ class AgentSession:
                     and _is_no_reply_tool(event.get("toolName"))
                 ):
                     self._capture_silent()
+                if (
+                    not event.get("isError")
+                    and _is_hold_tool(event.get("toolName"))
+                ):
+                    self._capture_hold(event)
             elif event_type == "message_end":
                 text = _assistant_text(event)
                 if text and _is_pi_intermediate_message(event.get("message")):
@@ -853,6 +865,38 @@ class AgentSession:
         self._silent = True
         self._complete.set()
         self._signal_update()
+
+    def _capture_hold(self, event: Mapping[str, Any]) -> None:
+        """记下挂起原因和草稿，然后结束这一轮。
+
+        原因和草稿都在工具调用的 details 里——它们是给操作员看的，
+        不会进正文，也不会被当作回复交付。
+        """
+        details: dict[str, Any] = {}
+        for key in ("details", "result"):
+            value = event.get(key)
+            if isinstance(value, Mapping):
+                details = value
+                break
+        self._held = True
+        self._hold_reason = str(details.get("reason") or "").strip()
+        self._hold_draft = str(details.get("draft") or "").strip()
+        self._silent = True
+        self._complete.set()
+        self._signal_update()
+
+    @property
+    def held(self) -> bool:
+        """这一轮是不是被挂起了（而不是普通沉默）。"""
+        return self._held
+
+    @property
+    def hold_reason(self) -> str:
+        return self._hold_reason
+
+    @property
+    def hold_draft(self) -> str:
+        return self._hold_draft
 
     def _capture_stream_delta(self, delta: str) -> None:
         if not delta:
@@ -1282,6 +1326,27 @@ class AgentRuntime:
             if env_file.is_file():
                 environment["DWS_GITLAB_ENV_FILE"] = str(env_file)
                 environment["DWS_AGENT_ENV_FILE"] = str(env_file)
+        if protocol == "pi-rpc" and stage.profile.options.get("attendance") is not False:
+            # 考勤工具只需要脚本路径和解释器；身份由 dws 自己管理，
+            # 不往命令行或提示词里塞任何凭据。
+            environment["DWS_ATTENDANCE_PYTHON"] = sys.executable
+            environment["DWS_ATTENDANCE_SCRIPT"] = str(
+                Path(__file__).with_name("attendance_tools.py").resolve()
+            )
+            # 后端要能调 dws：给一个明确的路径，免得依赖 PATH
+            dws_bin = os.environ.get("DWS_BIN") or shutil.which("dws") or ""
+            if dws_bin:
+                environment["DWS_BIN"] = dws_bin
+        if protocol == "pi-rpc" and stage.profile.options.get("export") is not False:
+            # 导出工具自己的凭据：单独一个文件，不跟 .env 里的只读凭据混在一起。
+            # guard 会挡住其他工具读这个目录。
+            environment["DWS_EXPORT_PYTHON"] = sys.executable
+            environment["DWS_EXPORT_SCRIPT"] = str(
+                Path(__file__).with_name("export_tools.py").resolve()
+            )
+            token_file = (self._state_dir or Path("state")) / "secrets" / "gitlab-export-token"
+            if token_file.is_file():
+                environment["DWS_EXPORT_TOKEN_FILE"] = str(token_file.resolve())
         if protocol == "pi-rpc" and stage.profile.options.get("browser") is not False:
             # 浏览器后端只传脚本路径与解释器；不需要任何凭据。
             # 需要指定浏览器时可配 BROWSER_PATH，后端自己会读 .env。
@@ -1695,4 +1760,12 @@ def _is_no_reply_tool(value: Any) -> bool:
     name = str(value or "").lower()
     return name == "no_reply" or name.endswith(
         ("__no_reply", "/no_reply", ":no_reply")
+    )
+
+
+def _is_hold_tool(value: Any) -> bool:
+    """模型选择把这条挂起等人拍板，而不是发出去。"""
+    name = str(value or "").lower()
+    return name == "hold_for_review" or name.endswith(
+        ("__hold_for_review", "/hold_for_review", ":hold_for_review")
     )

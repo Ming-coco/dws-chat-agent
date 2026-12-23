@@ -5,7 +5,7 @@ from typing import Any
 
 
 # 本服务自有工具：no_reply 控制结果 + 事项记忆读写，front/worker 都挂载。
-_DWS_TOOL_NAMES = ("no_reply", "task_record", "task_lookup")
+_DWS_TOOL_NAMES = ("no_reply", "hold_for_review", "task_record", "task_lookup")
 
 # 规则按任务拆成 skill，模型判断任务匹配时再读全文，不必全部常驻提示词。
 # 用显式 --skill 指定目录，并关掉自动发现：pi 默认会扫用户目录，
@@ -31,6 +31,9 @@ def command(profile: Any, mount_escalate: bool = False, *, model_override: str |
             result.extend(["--extension", str(extension)])
     # 服务工具扩展始终加载（no_reply/task_record/task_lookup），不受白名单影响。
     result.extend(["--extension", str(Path(__file__).with_name("pi_dws_tools.ts"))])
+    # bash 危险命令拦截：只订阅 tool_call 事件，不注册工具。
+    # 放在这里而不是 worker 专属，front 也可能调 bash。
+    result.extend(["--extension", str(Path(__file__).with_name("pi_guard.ts"))])
     if mount_escalate:
         result.extend(["--extension", str(Path(__file__).with_name("pi_escalate.ts"))])
     # issue 读取默认随仓库提供：config.json 常被 gitignore，把开关只放在
@@ -54,6 +57,14 @@ def command(profile: Any, mount_escalate: bool = False, *, model_override: str |
     mount_e2e = profile.options.get("e2e") is not False
     if mount_e2e:
         result.extend(["--extension", str(Path(__file__).with_name("pi_e2e.ts"))])
+    # 考勤查询：默认挂载。只读，用来回答「某人是不是请假了」这类问题。
+    mount_attendance = profile.options.get("attendance") is not False
+    if mount_attendance:
+        result.extend(["--extension", str(Path(__file__).with_name("pi_attendance.ts"))])
+    # 镜像导出：默认挂载。用的是项目级 token，只能触发导出流水线。
+    mount_export = profile.options.get("export") is not False
+    if mount_export:
+        result.extend(["--extension", str(Path(__file__).with_name("pi_export.ts"))])
     # 只读数据库查询：默认挂载。连的是「设置 → 项目配置」里登记的库，
     # 写操作由 MySQL 的 READ ONLY 事务拦住，不靠模型自觉。
     mount_db = profile.options.get("database") is not False

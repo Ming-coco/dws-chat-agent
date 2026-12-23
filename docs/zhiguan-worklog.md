@@ -7,7 +7,7 @@
 1. 先看**钉钉日历**当天：整天或半天以上的「请假」直接跳过不填；有会议的按标题关键词挂到对应项目，写进该项目的日志内容里（挂不上的写进当天工时最多的项目），**不新增条目、不改变工时分配**。
 2. **动态枚举** `D:\workspace` 下的一级子目录，挑出当天真有活动的那些——目录会不断增加，清单不写死（见下面「目录与归属」）。
 3. 读每个目录当天的**手写工作日志**（`工作日志\YYYY-MM-DD-周X.md` 或 `YYYY-MM-DD_周X_工作日志.md`）。日志里如果有一个 `## 工时内容`（或「智管内容」「填写内容」）小节，就**原样**用它当工时正文——想精确控制提交上去的文字，写这一节即可；没有这一节才退回自动摘要。
-4. 自动摘要**按仓库分组**列出当天的提交主题，例如 `zhike-cust-engine-cyl：[cyl] ChainNode 五个 mapper 迁移到 PostgreSQL。`。只有整天一个提交都没有、只剩文件改动时，才会退化成「改了 N 个文件」。
+4. 自动摘要**按仓库分组**列出当天的提交主题，例如 `demo-engine-a：[cyl] ChainNode 五个 mapper 迁移到 PostgreSQL。`。只有整天一个提交都没有、只剩文件改动时，才会退化成「改了 N 个文件」。
 5. 提交**正文**里有「改之前 → 改之后」「提升 43 倍」这类结论的，会跟标题一起写成 `做了什么（优化了什么，提升多少）`，而不是只丢一个标题列表（见下面「写成什么样」）。
 5. 按各项目当天的工作量把 7.5 小时分配下去（步长 0.5h）。
 6. 调智管 MCP 的 `save_worklog_draft` 存成草稿，并把 `reviewUrl` 写进 `zhiguan_state\fill-log.jsonl`。
@@ -181,7 +181,7 @@ SQL 条数 10000 → 20；addEid：4 条 select max 由每页重跑改为整批�
 ```json
 "chat": {
   "enabled": true,
-  "me": ["行弈-吴铭威"],
+  "me": ["Example Name"],
   "min_chars": 8,
   "max_messages_per_conversation": 2,
   "max_items": 4,
@@ -196,8 +196,8 @@ SQL 条数 10000 → 20；addEid：4 条 select max 由每页重跑改为整批�
 
 工时算的是「你做了什么」，所以 `git log` 会按作者过滤，别人的提交不进内容、也不进工作量统计。
 
-- `config.json` 的 `git_authors` 决定哪些作者算你，匹配 `user.name <user.email>` 里的任意子串，大小写不敏感。默认 `["hangyi"]`。
-- 没配 `git_authors` 时，退回读该仓库自己的 `user.email` / `user.name`；再取不到才用 `hangyi`。
+- `config.json` 的 `git_authors` 决定哪些作者算你，匹配 `user.name <user.email>` 里的任意子串，大小写不敏感。默认 `["alice"]`。
+- 没配 `git_authors` 时，退回读该仓库自己的 `user.email` / `user.name`；再取不到才用 `alice`。
 - 被过滤掉的别人的提交会在 `cron.log` 里记一条 `[author] … 有 N 条别人的提交，不算进我的工时`，方便你核对是不是漏算了。
 
 换机器或换了 git 身份时，记得把新名字加进 `git_authors`。
