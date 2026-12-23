@@ -94,6 +94,26 @@ class Settings:
         return str(self.raw["self"]["name"])
 
     @property
+    def self_alias(self) -> str:
+        """提到自己时用的称呼。
+
+        不配时退回 self.name 的第一段（「示例-张三」→「示例」），
+        这样默认就不会把全名带进回复里。
+        """
+        raw = self.raw.get("self") or {}
+        if isinstance(raw, dict):
+            alias = str(raw.get("alias") or "").strip()
+            if alias:
+                return alias
+        name = self.self_name.strip()
+        for separator in ("-", "－", "·", "_", "—"):
+            if separator in name:
+                first = name.split(separator)[0].strip()
+                if first:
+                    return first
+        return name
+
+    @property
     def self_names(self) -> tuple[str, ...]:
         """正文里可能用来指代本人的名字（钉钉群昵称常是「部门-姓名」）。
 

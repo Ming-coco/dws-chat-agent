@@ -392,11 +392,11 @@ class ContentQualityTests(unittest.TestCase):
 
     def test_commits_are_grouped_by_repository(self):
         text = W.summarize("深圳租赁", self.ev({
-            "zhike-cust-engine-cyl": ["[cyl] ChainNode 五个 mapper 迁移到 PostgreSQL"],
-            "zhike-cust-engine-ls": ["[db] 修复 PostgreSQL 方言兼容问题"],
+            "demo-engine-a": ["[cyl] ChainNode 五个 mapper 迁移到 PostgreSQL"],
+            "demo-engine-b": ["[db] 修复 PostgreSQL 方言兼容问题"],
         }), base_cfg())
-        self.assertIn("zhike-cust-engine-cyl：[cyl] ChainNode 五个 mapper 迁移到 PostgreSQL。", text)
-        self.assertIn("zhike-cust-engine-ls：[db] 修复 PostgreSQL 方言兼容问题。", text)
+        self.assertIn("demo-engine-a：[cyl] ChainNode 五个 mapper 迁移到 PostgreSQL。", text)
+        self.assertIn("demo-engine-b：[db] 修复 PostgreSQL 方言兼容问题。", text)
 
     def test_file_count_is_not_mentioned_when_there_are_commits(self):
         text = W.summarize("深圳租赁", self.ev(
@@ -610,23 +610,23 @@ class CommitAuthorTests(unittest.TestCase):
     """工时只算自己的提交，别人的提交不能算进来。"""
 
     def test_my_commit_matches_by_name(self):
-        self.assertTrue(W.is_my_commit(["hangyi"], "hangyi", "a@b.com"))
+        self.assertTrue(W.is_my_commit(["alice"], "alice", "a@b.com"))
 
     def test_my_commit_matches_by_email(self):
-        self.assertTrue(W.is_my_commit(["hangyi@yscredit.com"], "someone", "hangyi@yscredit.com"))
+        self.assertTrue(W.is_my_commit(["alice@example.com"], "someone", "alice@example.com"))
 
     def test_someone_else_is_not_mine(self):
-        self.assertFalse(W.is_my_commit(["hangyi"], "jiangchenghao", "jch@yscredit.com"))
+        self.assertFalse(W.is_my_commit(["alice"], "bob", "bob@example.com"))
 
     def test_match_is_case_insensitive(self):
-        self.assertTrue(W.is_my_commit(["HangYi"], "hangyi", ""))
+        self.assertTrue(W.is_my_commit(["Alice"], "alice", ""))
 
     def test_configured_authors_win_over_the_repo_identity(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
-            cfg = base_cfg(git_authors=["hangyi"])
+            cfg = base_cfg(git_authors=["alice"])
             with patch.object(W, "git_identity", return_value=["someone@else.com"]):
-                self.assertEqual(W.author_filters(cfg, repo), ["hangyi"])
+                self.assertEqual(W.author_filters(cfg, repo), ["alice"])
 
     def test_repo_identity_is_used_when_nothing_is_configured(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -643,20 +643,20 @@ class CommitAuthorTests(unittest.TestCase):
     def test_git_activity_drops_other_peoples_commits(self):
         repo = Path("repo")
         log = (
-            "09:00\x1fhangyi\x1fhangyi@yscredit.com\x1ffix(db): 修复 PostgreSQL 方言兼容问题\x1f\x1e"
-            "10:00\x1fjiangchenghao\x1fjch@yscredit.com\x1f能跑\x1f\x1e"
+            "09:00\x1falice\x1falice@example.com\x1ffix(db): 修复 PostgreSQL 方言兼容问题\x1f\x1e"
+            "10:00\x1fbob\x1fbob@example.com\x1f能跑\x1f\x1e"
         )
         with patch.object(W, "run", side_effect=lambda cmd, cwd, **kw: log if "log" in cmd else ""):
-            got = W.git_activity(repo, datetime(2026, 11, 10), ["hangyi"])
+            got = W.git_activity(repo, datetime(2026, 11, 10), ["alice"])
         self.assertEqual(got["commits"], 1)
         self.assertEqual(got["subjects"], ["fix(db): 修复 PostgreSQL 方言兼容问题"])
-        self.assertEqual(got["others"], ["jiangchenghao:能跑"])
+        self.assertEqual(got["others"], ["bob:能跑"])
 
     def test_git_activity_without_a_filter_keeps_everything(self):
         repo = Path("repo")
         log = (
-            "09:00\x1fhangyi\x1fhangyi@yscredit.com\x1f修复方言\x1f\x1e"
-            "10:00\x1fjiangchenghao\x1fjch@yscredit.com\x1f能跑\x1f\x1e"
+            "09:00\x1falice\x1falice@example.com\x1f修复方言\x1f\x1e"
+            "10:00\x1fbob\x1fbob@example.com\x1f能跑\x1f\x1e"
         )
         with patch.object(W, "run", side_effect=lambda cmd, cwd, **kw: log if "log" in cmd else ""):
             got = W.git_activity(repo, datetime(2026, 11, 10))
@@ -667,13 +667,13 @@ class CommitAuthorTests(unittest.TestCase):
 
         def fake(cmd, cwd, **kw):
             if cmd[1:3] == ["config", "--local"] and cmd[3] == "user.email":
-                return "hangyi@yscredit.com\n"
+                return "alice@example.com\n"
             if cmd[1:3] == ["config", "--local"] and cmd[3] == "user.name":
-                return "hangyi\n"
+                return "alice\n"
             return ""
 
         with patch.object(W, "run", side_effect=fake):
-            self.assertEqual(W.git_identity(repo), ["hangyi@yscredit.com", "hangyi"])
+            self.assertEqual(W.git_identity(repo), ["alice@example.com", "alice"])
 
 
 class ChatSourceTests(unittest.TestCase):

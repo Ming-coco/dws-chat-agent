@@ -96,8 +96,8 @@ const jiraIssue = defineTool({
 		"subtasks, issue links and attachment names. Read-only; it never " +
 		"creates, edits, comments on or transitions an issue. Call it whenever " +
 		"the contact asks about the state, progress, scope or acceptance of a " +
-		"ticket, or pastes an issue.hsjdata.com link. Pass the key " +
-		"(e.g. CQNSHCYDN-1422) or the full browse URL. Status and resolution are " +
+		"ticket, or pastes an issue.example.com link. Pass the key " +
+		"(e.g. DEMO-1422) or the full browse URL. Status and resolution are " +
 		"workflow fields and never confirm what the issue's actual state is, " +
 		"whether they read 已发布/已上线 or 待发布/待测试; judge from the " +
 		"description, comments, links and attachments instead, and only treat a " +
@@ -108,7 +108,7 @@ const jiraIssue = defineTool({
 		{
 			issue: Type.String({
 				description:
-					"Issue key such as CQNSHCYDN-1422, or a full .../browse/<KEY> URL",
+					"Issue key such as DEMO-1422, or a full .../browse/<KEY> URL",
 			}),
 			max_comments: Type.Optional(
 				Type.Integer({

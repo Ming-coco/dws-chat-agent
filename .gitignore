@@ -247,3 +247,6 @@ configs/*.json
 !configs/example-webapp.json
 # E2E 运行产物
 configs/*.menus.json
+
+# 归档：临时产物和历史文件，不进版本库
+_archive/
